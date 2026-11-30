@@ -100,4 +100,6 @@ comments and reviews.
 ## Writing
 
 Plain prose, short sentences. No emdashes in new prose (use a comma, colon
-or parentheses). No AI-attribution trailers in commits.
+or parentheses). No AI attribution (a tool's co-author trailer, a "generated
+with" line or a tool's link) in commits, PR titles or bodies, or comments:
+`bin/privacy-check` fails them.

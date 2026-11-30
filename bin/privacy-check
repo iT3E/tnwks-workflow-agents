@@ -38,6 +38,13 @@
 # skip, and a line that contains "privacy:allow" is skipped. Messages, PR
 # text and comments have no exceptions.
 #
+# AI attribution (a "Generated with Claude Code" line, a Claude or
+# Anthropic Co-Authored-By trailer, the claude.com/claude-code link, the
+# noreply@anthropic.com address) is a hit too, in commit messages and GitHub
+# text (not files): nothing may tie a repo's history to a tool or its
+# account. Fixed patterns, the same in every repo; the list isn't needed for
+# them, but the check still stops without one.
+#
 # Hits print as "hit: <where>", with every occurrence of a term in <where>
 # replaced by "[term]". The matched text, the term and its place in the list
 # are never printed, since CI logs can be read by anyone with repo
@@ -223,6 +230,29 @@ matches() {
   ((st <= 1)) || broken "a search failed"
 }
 
+# AI attribution, wherever there's message or GitHub text.
+attribution='(?im)(generated (with|by) \[?claude|claude\.(com|ai)/claude-code|^\s*co-authored-by:.*(claude|anthropic)|noreply@anthropic\.com)'
+attr_report() {
+  local where
+  where="$(masked "$1")" || broken "a search failed"
+  echo "AI attribution: ${where}"
+  hits=1
+}
+if [[ -n "${message}" ]] && has "${attribution}" "${input}"; then attr_report "commit message"; fi
+if [[ -n "${text_mode}" ]] && has "${attribution}" "${input}"; then attr_report "text"; fi
+if [[ -n "${PRIVACY_EXTRA_TEXT:-}" ]] && has "${attribution}" "${PRIVACY_EXTRA_TEXT}"; then
+  attr_report "PR title or body"
+fi
+if [[ -n "${range}" ]]; then
+  shas="$(git log --format='%H%x09%B%x00' "${range}" 2>/dev/null |
+    perl -MEncode -0 -ne 'BEGIN { $re = decode("UTF-8", shift @ARGV) }
+        print substr($_, 0, 40), "\n" if decode("UTF-8", $_) =~ /$re/' "${attribution}" 2>/dev/null)" ||
+    broken "git log or a search failed"
+  while IFS= read -r sha; do
+    [[ -n "${sha}" ]] && attr_report "commit ${sha:0:12} (message)"
+  done <<<"${shas}"
+fi
+
 files="$(git ls-files -- "${pathspec[@]}")" || broken "git ls-files failed"
 
 for p in "${patterns[@]}"; do
@@ -275,7 +305,7 @@ for p in "${patterns[@]}"; do
 done
 
 if ((hits)); then
-  echo "privacy-check: found a hit. Remove the term or move it to a SOPS secret." >&2
+  echo "privacy-check: found a hit. Remove the term (or the attribution line), or move a term to a SOPS secret." >&2
   exit 1
 fi
 echo "privacy-check: clean"
