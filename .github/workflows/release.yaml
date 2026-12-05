@@ -20,8 +20,12 @@ name: "Release"
 # update reaches the deploy repo. A template update or a CI-only bump
 # releases nothing, and a person's PR still brings its own fragment. The
 # reusable workflow decides, in seconds, so every push runs it.
-# GitHub Free has no rulesets on private repos, so GITHUB_TOKEN can push the
-# release commit.
+# A public repository's main has a ruleset that GITHUB_TOKEN can't bypass
+# (tnwks-ops, the GitHub Terraform root): there the release GitHub App, a
+# bypass actor of it, pushes the release commit and tag, from the variable
+# RELEASE_APP_CLIENT_ID and the secret RELEASE_APP_PRIVATE_KEY. With the
+# variable empty (a private repository: GitHub Free has no rulesets on
+# them), GITHUB_TOKEN pushes.
 on:
   push:
     branches: ["main"]
@@ -48,8 +52,11 @@ jobs:
       contents: write
       # dispatch build.yaml on the tag
       actions: write
-    uses: iT3E/github-workflows/.github/workflows/release.yaml@bb4cd39e4e510d037ca368113edeafaaa4103d49 # v1.10.2
+    uses: iT3E/github-workflows/.github/workflows/release.yaml@774bf24a4b3e9eaf7ec408ce332fbd267dc6d223 # v1.11.3
     with:
       bump: ${{ inputs.bump || 'auto' }}
       build-workflow: "build.yaml"
       auto-fragment: "Dependency updates"
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
