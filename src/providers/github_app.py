@@ -31,6 +31,11 @@ Environment:
     GITHUB_APP_PERMISSIONS  name:level, comma separated (level read or write)
     GITHUB_API_URL          default https://api.github.com
 
+The App of the merge check (MERGE_CHECK below) reads the same names with the
+prefix MERGE_CHECK_ (MERGE_CHECK_GITHUB_APP_ID and so on, all but
+GITHUB_API_URL). Its GITHUB_REPOSITORY may name several repositories of one
+owner, comma separated, and its list may not ask for more than MERGE_CHECK.most.
+
 A config error, a failed step or an answer that is not a JSON object raises
 TokenError; the caller logs "github app token: <reason>" and fails the step
 github-token. No reason holds the text of an answer of 200.
@@ -44,6 +49,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 
 JWT_LIFETIME = 540
 CLOCK_DRIFT = 60
@@ -55,7 +61,32 @@ class TokenError(RuntimeError):
     pass
 
 
-def parse_permissions(text: str) -> dict[str, str]:
+@dataclass(frozen=True)
+class App:
+    """A GitHub App of a provider: the prefix of its env vars, its default key file, whether it may
+    have a token for several repositories of one owner, and the most it may ask for (None: no limit)."""
+
+    provider: str
+    prefix: str
+    key_file: str
+    many: bool = False
+    most: dict | None = None
+
+
+# The App of the Renovate reviewer: GITHUB_APP_*, GITHUB_REPOSITORY.
+REVIEWER = App("github-reviewer", "", "/github-app/private-key.pem")
+# The reviewer App of the merge check: MERGE_CHECK_GITHUB_APP_*, MERGE_CHECK_GITHUB_REPOSITORY. Its
+# token may write check runs and read the rest, and never more (design 0011, section 4.1).
+MERGE_CHECK = App(
+    "github-merge-check",
+    "MERGE_CHECK_",
+    "/github-app-merge-check/private-key.pem",
+    many=True,
+    most={"checks": "write", "pull_requests": "read", "contents": "read", "metadata": "read"},
+)
+
+
+def parse_permissions(text: str, prefix: str = "") -> dict[str, str]:
     out: dict[str, str] = {}
     for item in text.split(","):
         item = item.strip()
@@ -64,10 +95,10 @@ def parse_permissions(text: str) -> dict[str, str]:
         name, sep, level = item.partition(":")
         name, level = name.strip(), level.strip()
         if not sep or not re.fullmatch(r"[a-z_]+", name) or level not in ("read", "write"):
-            raise TokenError(f"GITHUB_APP_PERMISSIONS: {item!r} is not name:read or name:write")
+            raise TokenError(f"{prefix}GITHUB_APP_PERMISSIONS: {item!r} is not name:read or name:write")
         out[name] = level
     if not out:
-        raise TokenError("GITHUB_APP_PERMISSIONS is empty")
+        raise TokenError(f"{prefix}GITHUB_APP_PERMISSIONS is empty")
     return out
 
 
@@ -137,7 +168,7 @@ def compare(where: str, granted: dict, wanted: dict[str, str]) -> tuple[list[str
     return extra, missing
 
 
-def drift_check(app: dict, installation: dict, wanted: dict[str, str]) -> list[str]:
+def drift_check(app: dict, installation: dict, wanted: dict[str, str], label: str = "") -> list[str]:
     """Log the one drift line; return the names under the list (empty when the mint may go on)."""
     extra, missing = [], []
     for where, granted in (("app", app.get("permissions")), ("installation", installation.get("permissions"))):
@@ -147,19 +178,24 @@ def drift_check(app: dict, installation: dict, wanted: dict[str, str]) -> list[s
     if installation.get("repository_selection") != "selected":
         extra.append("installation:repository_selection")
     detail = ",".join([f"extra:{n}" for n in extra] + [f"missing:{n}" for n in missing]) or "none"
-    print(f"app-drift result={'drift' if extra or missing else 'ok'} detail={detail}", file=sys.stderr, flush=True)
+    result = "drift" if extra or missing else "ok"
+    print(f"app-drift result={result} detail={detail}{label}", file=sys.stderr, flush=True)
     return missing
 
 
-def installation_token(api: str, app_id: str, key_file: str, repository: str, wanted: dict, now: int) -> dict:
-    owner, name = repository.split("/", 1)
+def installation_token(
+    api: str, app_id: str, key_file: str, repository: str, wanted: dict, now: int, label: str = ""
+) -> dict:
+    """A token for the repositories of `repository` (owner/name, or several of one owner, comma separated)."""
+    repositories = [r.strip() for r in repository.split(",") if r.strip()]
+    owner, name = repositories[0].split("/", 1)
     jwt = app_jwt(app_id, key_file, now)
     app = call(api, "GET", "/app", jwt)
     installation = call(api, "GET", f"/repos/{owner}/{name}/installation", jwt)
     installation_id = installation.get("id")
     if not isinstance(installation_id, int):
-        raise TokenError(f"no installation of the App on {repository}")
-    missing = drift_check(app, installation, wanted)
+        raise TokenError(f"no installation of the App on {repositories[0]}")
+    missing = drift_check(app, installation, wanted, label)
     if missing:
         raise TokenError(
             f"the App has less than git asks ({', '.join(missing)}): no token. "
@@ -170,7 +206,7 @@ def installation_token(api: str, app_id: str, key_file: str, repository: str, wa
         "POST",
         f"/app/installations/{installation_id}/access_tokens",
         jwt,
-        {"repositories": [name], "permissions": wanted},
+        {"repositories": [r.split("/", 1)[1] for r in repositories], "permissions": wanted},
     )
     token = answer.get("token")
     if not isinstance(token, str) or not token:
@@ -178,29 +214,46 @@ def installation_token(api: str, app_id: str, key_file: str, repository: str, wa
     extra, short = compare("token", answer.get("permissions"), wanted)
     if extra or short:
         raise TokenError(f"the token does not have exactly the permissions of git ({', '.join(extra + short)})")
-    repos = [r.get("full_name", "").lower() for r in answer.get("repositories") or []]
-    if repos != [repository.lower()]:
+    repos = sorted(r.get("full_name", "").lower() for r in answer.get("repositories") or [])
+    if repos != sorted(r.lower() for r in repositories):
         raise TokenError(f"the token is for {repos}, not [{repository}]")
     return {"token": token, "installation_id": installation_id, "expires_at": answer.get("expires_at")}
 
 
-def mint(environ: dict[str, str], now: int | None = None) -> str:
+def mint(environ: dict[str, str], now: int | None = None, app: App | None = None) -> str:
     """Check the App, mint the token, log one line about it, and return the token."""
-    app_id = environ.get("GITHUB_APP_ID", "").strip()
+    app = app or REVIEWER
+    p = app.prefix
+    app_id = environ.get(f"{p}GITHUB_APP_ID", "").strip()
     if not re.fullmatch(r"[0-9]+|Iv[0-9A-Za-z.]+", app_id):
-        raise TokenError("GITHUB_APP_ID is not an App ID or a client ID")
-    repository = environ.get("GITHUB_REPOSITORY", "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repository):
-        raise TokenError("GITHUB_REPOSITORY is not owner/name")
-    wanted = parse_permissions(environ.get("GITHUB_APP_PERMISSIONS", ""))
-    key_file = environ.get("GITHUB_APP_KEY_FILE", "/github-app/private-key.pem")
+        raise TokenError(f"{p}GITHUB_APP_ID is not an App ID or a client ID")
+    repository = environ.get(f"{p}GITHUB_REPOSITORY", "").strip()
+    one = r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+"
+    if app.many and re.fullmatch(rf"{one}(,{one})*", repository):
+        owners = {r.split("/", 1)[0].lower() for r in repository.split(",")}
+        if len(owners) != 1 or len(set(repository.lower().split(","))) != len(repository.split(",")):
+            raise TokenError(f"{p}GITHUB_REPOSITORY must name repositories of one owner, each once")
+    elif not re.fullmatch(one, repository):
+        raise TokenError(f"{p}GITHUB_REPOSITORY is not owner/name")
+    wanted = parse_permissions(environ.get(f"{p}GITHUB_APP_PERMISSIONS", ""), p)
+    if app.most is not None:
+        over = [f"{k}:{v}" for k, v in wanted.items() if LEVELS[v] > LEVELS.get(app.most.get(k, ""), 0)]
+        if over:
+            raise TokenError(
+                f"{p}GITHUB_APP_PERMISSIONS asks for more than the {app.provider} App may have: {','.join(over)}"
+            )
+    key_file = environ.get(f"{p}GITHUB_APP_KEY_FILE", app.key_file)
     api = environ.get("GITHUB_API_URL", "https://api.github.com")
+    label = f" provider={app.provider}" if p else ""
+    name = f" ({app.provider})" if p else ""
     try:
-        out = installation_token(api, app_id, key_file, repository, wanted, int(time.time() if now is None else now))
+        out = installation_token(
+            api, app_id, key_file, repository, wanted, int(time.time() if now is None else now), label
+        )
     except (OSError, subprocess.SubprocessError) as e:
         raise TokenError(str(e)) from e
     print(
-        f"github app token: installation {out['installation_id']}, {repository} only, "
+        f"github app token{name}: installation {out['installation_id']}, {repository} only, "
         f"{','.join(f'{k}:{v}' for k, v in wanted.items())}, expires {out['expires_at']}",
         file=sys.stderr,
         flush=True,

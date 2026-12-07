@@ -1,0 +1,433 @@
+"""One run of the merge check, over the repositories of the input.
+
+Input:  {"repos": ["<owner>/<name>", ...]}
+Output: {"status": "done", "lines": ["<repo>#<n> <sha7>: <result>", ...], "heads": [...]}
+        one line for each open agent pull request that the run handled.
+
+Each step is code but the one model call. For each open pull request of an
+agent App, the run reads its comments and the check runs of its head. When the
+Merge gate run of the reviewer App on the head was made from the same inputs
+(the fingerprint in its external_id), nothing changed and the run goes on.
+Else it applies the rules of gate.py from the top, and posts a Merge gate run,
+and a Merge check run when the head has none yet or the model was asked
+again. The check runs of the App on a head are the state: a run keeps nothing
+for the next one.
+
+The tier file and the betterleaks config come from the default branch of the
+repository, never from the head. The model sees the prompt, the changed paths
+and the diff, after the scan, and nothing else: no title, body, comment or
+commit message.
+
+Environment:
+    MODEL_GATEWAY_URL, MODEL_GATEWAY_KEY, MODEL_ID, MODEL_MAX_TOKENS   as for the Renovate reviewer
+    MERGE_CHECK_EFFORT                the effort of the call, default high
+    MERGE_CHECK_MODEL_TIMEOUT_SECONDS the time of the call, default 300
+    GITHUB_TOKEN                      the token of the reviewer App; a placeholder in a sandbox
+    GITHUB_API_URL                    default https://api.github.com
+    MERGE_CHECK_REPOSITORIES          the repositories it may check, comma separated
+    MERGE_CHECK_AGENT_APPS            the logins of the agent Apps whose pull requests it checks
+    MERGE_CHECK_OWNER_ID              the numeric id of the user account of the owner
+    MERGE_CHECK_APP_ID                the App ID of the reviewer App, to find its own check runs
+    PRIVACY_TERMS                     the privacy terms, in the form of bin/privacy-check
+    BETTERLEAKS                       the scanner, default /usr/local/bin/betterleaks
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+
+from contract import ConfigError, InputError
+
+from . import gate, model, proofs, prompt, scan, tiers
+from .gate import ACTION, SUCCESS, Gate
+from .github import REPO_PATTERN, GitHubError, Repo
+
+NAME = "merge-check"
+CHECK = "Merge check"
+GATE = "Merge gate"
+REQUIRED = (
+    "MODEL_GATEWAY_URL",
+    "MODEL_GATEWAY_KEY",
+    "GITHUB_TOKEN",
+    "MERGE_CHECK_REPOSITORIES",
+    "MERGE_CHECK_AGENT_APPS",
+    "MERGE_CHECK_OWNER_ID",
+    "MERGE_CHECK_APP_ID",
+    "PRIVACY_TERMS",
+)
+MAX_DIFF = 60_000
+MAX_FILES = 100
+BETTERLEAKS_CONFIG = ".betterleaks.toml"
+NO_CALL = "none"
+ERROR = "error"
+
+log = logging.getLogger(__name__)
+
+
+def check_config() -> None:
+    missing = [name for name in REQUIRED if not os.environ.get(name)]
+    if missing:
+        raise ConfigError(f"{NAME}: missing environment variables: {', '.join(missing)}")
+    for name in ("MERGE_CHECK_OWNER_ID", "MERGE_CHECK_APP_ID"):
+        if not re.fullmatch(r"[1-9][0-9]*", os.environ[name].strip()):
+            raise ConfigError(f"{NAME}: {name} is not a number")
+    try:
+        if not scan.read_terms(os.environ["PRIVACY_TERMS"]):
+            raise ValueError("terms")
+    except (ValueError, OSError):
+        raise ConfigError(f"{NAME}: PRIVACY_TERMS is not a list of terms") from None
+    model.effort()
+    model.timeout()
+
+
+def csv(name: str) -> set[str]:
+    return {x.strip().lower() for x in os.environ.get(name, "").split(",") if x.strip()}
+
+
+def parse_input(payload: dict) -> list[str]:
+    repos = payload.get("repos")
+    if not isinstance(repos, list) or not repos or len(repos) > 20:
+        raise InputError("`repos` must be a list of 1 to 20 <owner>/<name>")
+    allowed = csv("MERGE_CHECK_REPOSITORIES")
+    for r in repos:
+        if not isinstance(r, str) or not REPO_PATTERN.match(r):
+            raise InputError("`repos` must be a list of <owner>/<name>")
+        if r.lower() not in allowed:
+            raise InputError(f"the agent does not check {r}")
+    return list(dict.fromkeys(repos))
+
+
+def newest(runs: list[dict], name: str) -> dict | None:
+    named = [r for r in runs if r.get("name") == name]
+    return max(named, key=lambda r: r.get("id") or 0) if named else None
+
+
+def fingerprint(pr: dict, comments: list[dict], others: list[dict]) -> str:
+    """The inputs that can change the gate of a head with no push: the base, the draft state, the
+    texts of the skip rule, the comments, and the check runs of other Apps on the head."""
+    data = [
+        pr["head"]["sha"],
+        (pr.get("base") or {}).get("ref"),
+        bool(pr.get("draft")),
+        pr.get("title"),
+        pr.get("body"),
+        sorted((c.get("id"), c.get("updated_at")) for c in comments),
+        sorted((r.get("id"), r.get("status"), r.get("conclusion")) for r in others),
+    ]
+    return hashlib.sha256(json.dumps(data, default=str).encode()).hexdigest()[:40]
+
+
+def yaml_strict(text: str) -> None:
+    """Parse a YAML text as Flux reads it; ValueError for an error or a repeated key."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            seen = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                key = self.construct_object(key_node, deep=True)
+                if not isinstance(key, (str, int, float, bool)) or key in seen:
+                    raise yaml.constructor.ConstructorError(None, None, "a repeated key", key_node.start_mark)
+                seen.add(key)
+            return super().construct_mapping(node, deep)
+
+    try:
+        list(yaml.load_all(text, Loader=Loader))
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError) as e:
+        raise ValueError(type(e).__name__) from None
+
+
+def model_block(pr_id: str, files: list[dict]) -> str:
+    """The block of the pull request for the model: the id, the changed paths and the diff, nothing else."""
+    paths = []
+    for f in files:
+        old = f.get("previous_filename")
+        paths.append(f"{f.get('status')} {old + ' -> ' if old else ''}{f['filename']}")
+    diffs = [
+        f"diff --git a/{f.get('previous_filename') or f['filename']} b/{f['filename']}\n{f['patch']}" for f in files
+    ]
+    return "\n".join([f"##### PR {pr_id}", "", "Changed paths:", *paths, "", "Diff:", *diffs, ""])
+
+
+class Run:
+    def __init__(self, gh: Repo, ask=None):
+        self.gh = gh
+        self.ask = ask or model.ask
+        self.tmp: list = []
+        self.owner_id = int(os.environ["MERGE_CHECK_OWNER_ID"])
+        self.app_id = int(os.environ["MERGE_CHECK_APP_ID"])
+        self.apps = csv("MERGE_CHECK_AGENT_APPS")
+        self.terms = scan.patterns(scan.read_terms(os.environ["PRIVACY_TERMS"]))
+        self._main: dict = {}
+
+    # ---- the default branch, read once for each repository and run
+    def main_branch(self, pr: dict) -> str:
+        return pr["base"]["repo"]["default_branch"]
+
+    def tier_file(self, branch: str) -> tiers.Tiers:
+        if "tiers" not in self._main:
+            try:
+                files = self.gh.tree(branch)
+                text = self.gh.text_at(tiers.PATH, branch)
+                if text is None:
+                    raise tiers.TierError(f"no {tiers.PATH} on the default branch")
+                self._main["tiers"] = tiers.parse(text, set(files), lambda p: self.gh.text_at(p, branch))
+            except (GitHubError, tiers.TierError) as e:
+                self._main["tiers"] = e
+        found = self._main["tiers"]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def main_text(self, path: str, branch: str) -> str | None:
+        key = ("text", path)
+        if key not in self._main:
+            self._main[key] = self.gh.text_at(path, branch)
+        return self._main[key]
+
+    # ---- one head
+    def handle(self, pr: dict) -> dict:
+        number, sha = pr["number"], pr["head"]["sha"]
+        out = {"repo": self.gh.repo, "pr": number, "head_sha": sha}
+        comments = self.gh.comments(number)
+        runs = self.gh.check_runs(sha)
+        mine = [r for r in runs if (r.get("app") or {}).get("id") == self.app_id]
+        others = [r for r in runs if r not in mine]
+        fp = fingerprint(pr, comments, others)
+        last = newest(mine, GATE)
+        if last and last.get("external_id") == f"fp:{fp}":
+            return out | {"result": "unchanged", "gate": last.get("conclusion")}
+        last_check = newest(mine, CHECK)
+        try:
+            result, check = self.decide(pr, comments, others, last_check)
+        except (GitHubError, tiers.TierError, ValueError) as e:
+            result, check = Gate(ACTION, f"rule 3: the merge check could not read the pull request ({e})"), None
+        if check is None and last_check is None:
+            check = self.check_body(sha, "neutral", f"no call: {result.reason}", NO_CALL)
+        if check is not None:
+            posted = self.gh.post_check_run(check)
+            if result.record == "<check>":
+                result.record = posted.get("html_url") or f"check run {posted.get('id')}"
+        self.gh.post_check_run(self.gate_body(pr, result, "fp:retry" if result.retry else f"fp:{fp}"))
+        return out | {"result": result.conclusion, "gate": result.conclusion, "reason": result.reason}
+
+    def check_body(self, sha: str, conclusion: str, summary: str, code: str, title: str = "") -> dict:
+        return {
+            "name": CHECK,
+            "head_sha": sha,
+            "status": "completed",
+            "conclusion": conclusion,
+            "external_id": f"flags:{code}",
+            "output": {"title": (title or summary)[:200], "summary": summary[:60000]},
+        }
+
+    def gate_body(self, pr: dict, result: Gate, external_id: str) -> dict:
+        sha = pr["head"]["sha"]
+        lines = [result.reason]
+        if result.record:
+            lines.append(f"Made by: {result.record}")
+        if result.conclusion == ACTION:
+            lines.append(f"The owner approves this head with a comment of only: /approve-merge {sha}")
+        return {
+            "name": GATE,
+            "head_sha": sha,
+            "status": "completed",
+            "conclusion": result.conclusion,
+            "external_id": external_id,
+            "details_url": pr.get("html_url"),
+            "output": {"title": result.reason[:200], "summary": "\n\n".join(lines)[:60000]},
+        }
+
+    def decide(self, pr: dict, comments: list[dict], others: list[dict], last_check: dict | None):
+        """The rules of gate.py, from the top. Returns the gate and the Merge check run to post, or None."""
+        number, sha = pr["number"], pr["head"]["sha"]
+        found = gate.rule_1(pr, self.gh.commits(number))
+        if found:
+            return found, None
+        lazy: dict = {}
+
+        def base_changed():
+            if "events" not in lazy:
+                lazy["events"] = gate.newest_base_change(self.gh.events(number))
+            return lazy["events"]
+
+        # Rule 2: a valid owner command for this head.
+        retry = False
+        for c in sorted(gate.candidates(comments), key=lambda c: c.get("id") or 0, reverse=True):
+            if "pushed" not in lazy:
+                lazy["pushed"] = gate.pushed_at(self.gh.activity(pr["head"]["ref"]), sha)
+            problem = gate.command_problem(c, self.owner_id, sha, lazy["pushed"], base_changed())
+            if problem is None:
+                return Gate(SUCCESS, "rule 2: the owner command approves this head", record=c.get("html_url", "")), None
+            retry = retry or problem.startswith("no push")
+        if pr.get("draft"):
+            why = "draft: the model check runs when the pull request is ready for review"
+            return Gate(ACTION, why, retry=retry), None
+
+        # Rule 3: read the files, the diff and the tier file.
+        branch = self.main_branch(pr)
+        files = self.gh.files(number)
+        if len(files) > MAX_FILES or pr.get("changed_files", 0) > len(files):
+            return Gate(ACTION, f"rule 3: more than {MAX_FILES} files, or more than the API lists", retry=retry), None
+        rules = self.tier_file(branch)
+        base = self.gh.merge_base(branch, sha)
+        modes = self.gh.tree(sha) if "link_or_submodule" in rules.rules else {}
+        for f in files:
+            f["mode"] = modes.get(f["filename"], "")
+            f["head"] = None if f.get("status") == "removed" else self.gh.text_at(f["filename"], sha)
+            old = f.get("previous_filename") or f["filename"]
+            f["base"] = None if f.get("status") == "added" else self.gh.text_at(old, base)
+
+        # Rule 4: the hard tier, with the two exceptions.
+        hard, waits, notes = [], [], []
+        for f in files:
+            shown = f["filename"]
+            reason = tiers.content_reason(rules.rules, f, yaml_strict)
+            if reason:
+                hard.append(reason)
+                continue
+            for b in rules.blocks:
+                if b.path in tiers.names(f) and tiers.block_changed(b, f["base"], f["head"]):
+                    hard.append(f"the marked block of {b.path}")
+            pats = tiers.hard_paths(rules, f)
+            if not pats:
+                continue
+            ex = tiers.exception_for(rules, f)
+            if ex is None:
+                hard.append(f"{shown} ({pats[0]})")
+                continue
+            proof = self.prove(ex, f, others, branch, base, sha)
+            if proof.status == proofs.FAIL:
+                hard.append(f"{shown}: {proof.reason}")
+            elif proof.status == proofs.WAIT:
+                waits.append(proof.reason)
+            else:
+                notes.append(proof.reason)
+        if hard:
+            return Gate(ACTION, "rule 4: the hard tier: " + "; ".join(hard[:5]), retry=retry), None
+
+        # Rule 5: each file has a diff, and the diff fits.
+        no_diff = [f["filename"] for f in files if not isinstance(f.get("patch"), str) or not f["patch"]]
+        if no_diff:
+            return Gate(ACTION, f"rule 5: no diff for {', '.join(no_diff[:5])}", retry=retry), None
+        size = sum(len(f["patch"]) for f in files)
+        if size > MAX_DIFF:
+            return Gate(ACTION, f"rule 5: the diff has {size} characters, over {MAX_DIFF}", retry=retry), None
+
+        # Rules 6 to 9: the scan, the model answer, the flags.
+        result, check = self.answer(pr, files, branch, last_check, base_changed)
+        if result.conclusion == SUCCESS and waits:
+            result = Gate(ACTION, "; ".join(waits))
+        if notes and result.conclusion == SUCCESS:
+            result.reason += ". " + "; ".join(notes)
+        result.retry = result.retry or retry
+        return result, check
+
+    def prove(self, ex: tiers.Exemption, f: dict, others: list[dict], branch: str, base: str, sha: str):
+        if ex.proof == "number_keys":
+            return proofs.number_keys(f["base"], f["head"])
+
+        def trees():
+            import tempfile
+            from pathlib import Path
+
+            script_text = self.main_text(ex.script, branch)
+            if script_text is None:
+                raise ValueError("no generator on the default branch")
+            root = Path(tempfile.mkdtemp(prefix="merge-check-tree-"))
+            self.tmp.append(root)
+            head_root, base_root = root / "head", root / "base"
+            proofs.tree_of(self.gh.tarball(sha), head_root)
+            proofs.tree_of(self.gh.tarball(base), base_root)
+            return head_root, base_root, ex.script, script_text
+
+        return proofs.classlist(f["base"], f["head"], others, trees)
+
+    def answer(self, pr: dict, files: list[dict], branch: str, last_check: dict | None, base_changed):
+        sha = pr["head"]["sha"]
+        # An answer for this head that is newer than the last change of the base still counts.
+        if last_check is not None:
+            code = (last_check.get("external_id") or "").removeprefix("flags:")
+            made = gate.when(last_check.get("completed_at"))
+            changed = base_changed()
+            fresh = made is not None and (changed is None or made > changed)
+            url = last_check.get("html_url") or ""
+            if fresh and code == ERROR:
+                return Gate(ACTION, "rule 7: the model call of this head failed; a push makes a new head"), None
+            flags = gate.flags_of(code)
+            if fresh and flags is not None:
+                return gate.from_flags(flags, url), None
+        pr_id = f"{self.gh.repo}#{pr['number']}"
+        block = model_block(pr_id, files)
+        try:
+            if scan.has_term(block, self.terms):
+                why = "rule 6: the scan found a privacy term in the diff; no model call"
+                return Gate(ACTION, why), self.check_body(sha, "neutral", why, NO_CALL)
+            config = self.main_text(BETTERLEAKS_CONFIG, branch)
+            if scan.has_secret(block, config or ""):
+                why = "rule 6: the scan found a secret in the diff; no model call"
+                return Gate(ACTION, why), self.check_body(sha, "neutral", why, NO_CALL)
+        except scan.ScanError as e:
+            why = f"rule 6: the scan could not run ({e}); no model call"
+            return Gate(ACTION, why), self.check_body(sha, "neutral", why, NO_CALL)
+        text = prompt.text(self.gh.repo.split("/", 1)[1]) + "\n" + block
+        try:
+            reply = self.ask(text, NAME)
+        except Exception as e:  # noqa: BLE001  (each failure of the call sends the head to the owner)
+            why = f"rule 7: the model call failed ({type(e).__name__})"
+            return Gate(ACTION, why), self.check_body(sha, "neutral", why, ERROR)
+        try:
+            flags, reason = gate.parse_answer(reply)
+        except ValueError as e:
+            why = f"rule 7: the model answer is not valid: {e}"
+            return Gate(ACTION, why), self.check_body(sha, "neutral", why, ERROR)
+        table = "\n".join(f"| {name} | {str(flags[name]).lower()} |" for name in gate.FLAGS)
+        summary = f"| Flag | Answer |\n| --- | --- |\n{table}\n\nReason of the model: {reason}"
+        raised = [name for name in gate.FLAGS if flags[name]]
+        title = f"Flags: {', '.join(raised)}" if raised else "No flag"
+        check = self.check_body(sha, "neutral" if raised else "success", summary, gate.flags_code(flags), title)
+        return gate.from_flags(flags, "<check>"), check
+
+    def pulls(self) -> list[dict]:
+        return [p for p in self.gh.open_pulls() if ((p.get("user") or {}).get("login") or "").lower() in self.apps]
+
+
+def line(h: dict) -> str:
+    text = f"{h['repo']}#{h['pr']} {h['head_sha'][:7]}: {h['result']}"
+    return text + (f": {h['reason']}" if h.get("reason") else "")
+
+
+def run_repo(repo: str, ask=None) -> list[dict]:
+    gh = Repo(os.environ.get("GITHUB_API_URL", "https://api.github.com"), os.environ["GITHUB_TOKEN"], repo)
+    run = Run(gh, ask)
+    try:
+        heads = []
+        for pr in run.pulls():
+            h = run.handle(pr)
+            log.info("%s", line(h))
+            heads.append(h)
+        return heads
+    finally:
+        gh.close()
+        for root in run.tmp:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+async def invoke(payload: dict) -> dict:
+    check_config()
+    repos = parse_input(payload)
+    heads, errors = [], []
+    for repo in repos:
+        try:
+            heads += await asyncio.to_thread(run_repo, repo)
+        except GitHubError as e:
+            errors.append(f"{repo}: {e}")
+    if errors:
+        raise RuntimeError("the merge check could not finish: " + "; ".join(errors))
+    return {"status": "done", "lines": [line(h) for h in heads], "heads": heads}

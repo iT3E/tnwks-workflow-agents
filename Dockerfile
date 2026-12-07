@@ -39,6 +39,31 @@ RUN set -eu; \
     chmod 0755 /usr/local/bin/openshell; \
     /usr/local/bin/openshell --version
 
+# ---- betterleaks, the secret scan of the merge check ----
+FROM ${PYTHON_IMAGE} AS betterleaks
+ARG TARGETARCH
+# The release that the write guard of tnwks-ops and the pre-commit hook of this
+# repository run, so the merge check finds what they find. A new version needs
+# the two checksums of its release (checksums.txt): the build fails until they
+# match.
+# renovate: datasource=github-releases depName=betterleaks/betterleaks
+ARG BETTERLEAKS_VERSION=v1.10.1
+ARG BETTERLEAKS_SHA256_AMD64=c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e
+ARG BETTERLEAKS_SHA256_ARM64=62a63199f9f61a6b5e5a6f58f048493db20fbc8c770014f4d903a4d97886e1bf
+RUN set -eu; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) arch=x64; sum="${BETTERLEAKS_SHA256_AMD64}" ;; \
+      arm64) arch=arm64; sum="${BETTERLEAKS_SHA256_ARM64}" ;; \
+      *) echo "no betterleaks for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    file="betterleaks_${BETTERLEAKS_VERSION#v}_linux_${arch}.tar.gz"; \
+    python3 -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" \
+      "https://github.com/betterleaks/betterleaks/releases/download/${BETTERLEAKS_VERSION}/${file}" "/tmp/${file}"; \
+    echo "${sum}  /tmp/${file}" | sha256sum -c -; \
+    tar -xzf "/tmp/${file}" -C /usr/local/bin betterleaks; \
+    chmod 0755 /usr/local/bin/betterleaks; \
+    /usr/local/bin/betterleaks version
+
 # ---- runtime ----
 FROM ${PYTHON_IMAGE}
 
@@ -66,6 +91,7 @@ RUN --mount=type=bind,source=requirements.txt,target=/tmp/requirements.txt \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin app
 
 COPY --from=openshell /usr/local/bin/openshell /usr/local/bin/openshell
+COPY --from=betterleaks /usr/local/bin/betterleaks /usr/local/bin/betterleaks
 
 # Code only, owned by root and read-only for the app user. A sandbox policy
 # must list /app as a read-only path, or the agent cannot read its code.

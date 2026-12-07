@@ -17,7 +17,7 @@ trigger --POST /runs, token--> run receiver --Job from the template--> run job
 | Part | Where | What it does |
 | --- | --- | --- |
 | The container contract | `src/contract/` | `POST /invocations` and `GET /ping` on port 8080 for the agent that `AGENT_NAME` names. It flushes the spans of a run before its answer, and keeps the text of a run out of each span |
-| The workflow agents | `src/agents/<name>/` | One package each: its loop, its prompt, its tools. Today: `renovate-reviewer` |
+| The workflow agents | `src/agents/<name>/` | One package each: its loop, its prompt, its tools. Today: `merge-check` and `renovate-reviewer` |
 | The run job | `src/run_job/job.py` | Starts a sandbox, sends the input, prints the answer, deletes the sandbox |
 | The sweep | `src/run_job/sweep.py` | Deletes each run sandbox that is older than its time limit |
 | The run receiver | `src/run_receiver/` | The API below. It checks the token and the agent name, and makes one Job for one key |
@@ -157,6 +157,22 @@ The `renovate-reviewer` agent adds:
 | `REVIEWER_REPOSITORIES` | The repositories it may review, comma separated. Any other gets `400` |
 | `REVIEWER_MAX_TURNS`, `MODEL_MAX_TOKENS` | Optional limits: model calls in one run (40), output tokens in one call (8192) |
 
+The `merge-check` agent adds:
+
+| Variable | What it holds |
+| --- | --- |
+| `MODEL_GATEWAY_URL`, `MODEL_GATEWAY_KEY`, `MODEL_ID`, `MODEL_MAX_TOKENS` | As for the Renovate reviewer. `MODEL_ID` defaults to `agents-workflows`, the LiteLLM name of the workflow agents |
+| `MERGE_CHECK_EFFORT` | Optional: the effort of the one call, default `high` |
+| `MERGE_CHECK_MODEL_TIMEOUT_SECONDS` | Optional: the time of the one call, default 300. A timeout sends the head to the owner |
+| `GITHUB_TOKEN` | The token of the reviewer App, from the provider `github-merge-check` |
+| `GITHUB_API_URL` | Optional, default `https://api.github.com` |
+| `MERGE_CHECK_REPOSITORIES` | The repositories it may check, comma separated. Any other gets `400` |
+| `MERGE_CHECK_AGENT_APPS` | The logins of the agent Apps (`name[bot]`) whose pull requests it checks, comma separated |
+| `MERGE_CHECK_OWNER_ID` | The numeric id of the user account of the owner: only its comment is an owner command |
+| `MERGE_CHECK_APP_ID` | The App ID of the reviewer App, to find its own check runs on a head |
+| `PRIVACY_TERMS` | The privacy terms, in the form that `bin/privacy-check` reads (one line: the Job template sets it as `AGENT_ENV_PRIVACY_TERMS`) |
+| `BETTERLEAKS` | Optional: the scanner, default `/usr/local/bin/betterleaks` (in the image) |
+
 ### Environment of `run-job`
 
 The Job template of each agent sets these. The run receiver adds `RUN_KEY`
@@ -287,6 +303,18 @@ not have. It changes a template in these places only: `metadata.name`,
 pod), the annotations `workflow-agents/run-key` and
 `workflow-agents/fingerprint`, and the two variables.
 
+For the merge check, a second App, when `MERGE_CHECK_GITHUB_APP_ID` is set:
+`MERGE_CHECK_GITHUB_APP_ID`, `MERGE_CHECK_GITHUB_APP_KEY_FILE` (default
+`/github-app-merge-check/private-key.pem`), `MERGE_CHECK_GITHUB_REPOSITORY`
+(one or more `owner/name` of one owner, comma separated) and
+`MERGE_CHECK_GITHUB_APP_PERMISSIONS`. The run then makes or updates the
+provider `github-merge-check` with a token of that App, after the same drift
+check (its lines end with `provider=github-merge-check`). Its list may hold
+no more than `checks:write`, `contents:read`, `pull_requests:read` and
+`metadata:read`: more fails the step `github-token` with the name
+`github-merge-check`. With no App ID the run logs `provider
+github-merge-check: not configured` and goes on.
+
 ### The providers of the Renovate reviewer
 
 Each provider comes from a provider profile in
@@ -304,6 +332,70 @@ The sandbox holds only a placeholder.
 The GitHub credential needs read access to pull requests, contents and
 checks, and write access to issue comments, on the reviewed repository only.
 It needs no right to merge, push, approve or change a label.
+
+The merge check has its own provider, `github-merge-check` (profile
+`workflow-merge-check`), with the reads of `src/agents/merge_check/github.py`
+and one write, `POST /repos/{repo}/check-runs`. The tarball of a commit
+(only for the proof of the class lists) redirects to `codeload.github.com`,
+which the sandbox policy must allow with no credential.
+
+## The merge check
+
+Input `{"repos": ["owner/name"]}`, each in `MERGE_CHECK_REPOSITORIES`. The
+answer is `{"status": "done", "lines": [...], "heads": [...]}`, one line for
+each open pull request of an agent App that the run handled:
+`<repo>#<n> <sha7>: <result>: <reason>`, where the result is `unchanged`,
+`success`, `failure` or `action_required`. Design 0011 of tnwks-coe has the
+reasons for each rule.
+
+For each such pull request the code reads the comments and the check runs
+of the head. When the last `Merge gate` run of the reviewer App on the head
+was made from the same inputs (a fingerprint in its `external_id`), the run
+goes on. Else it applies these rules from the top; the first that matches
+decides:
+
+| # | When | `Merge gate` |
+| --- | --- | --- |
+| 1 | The base is not the default branch, or the title, the body or a commit message holds a skip instruction of GitHub Actions | `failure` |
+| 2 | A valid owner command names this head | `success` |
+| - | The pull request is a draft | `action_required`, no model call |
+| 3 | The files, the diff or the tier file can not be read, or the tier file is not valid | `action_required` |
+| 4 | A path, a marked block or a content rule of the hard tier, that no proven exception covers | `action_required` |
+| 5 | A file has no diff, or the diff has more than 60,000 characters | `action_required` |
+| 6 | The diff holds a privacy term or a secret (betterleaks, with the config of the default branch), or the scan can not run | `action_required`, no model call |
+| 7 | The call fails or times out, or the answer is not one JSON line with five JSON booleans and a `merge` that matches them | `action_required` |
+| 8 | One of the five flags is true | `action_required` |
+| 9 | All five flags are false | `success` |
+
+The owner command is a comment that holds only `/approve-merge` and the full
+head SHA, by the user account `MERGE_CHECK_OWNER_ID` (type `User`, not
+through an App), newer than the push of the head (the activity of the
+branch) and than the last change of the base. A push makes a new head, so it
+voids the command.
+
+The tier file is `.github/merge-tiers.toml` of the default branch (never of
+the head): `[hard] paths`, `[[hard.blocks]]` (a file and two marker lines),
+`[hard.content] rules` (`sops`, `link_or_submodule`, `path_out_of_folder`,
+`unparsed_yaml`) and `[[exceptions]]` with the proof `number_keys` or
+`classlist` (with `script`, the path of the generator). A pattern, a block
+or an exception that matches no file of the default branch is an error. The
+proof `classlist` runs the generator of the default branch over the tree of
+the head and of the merge base, as data, in a child process.
+
+The model call is one request with no tools: the prompt of
+`src/agents/merge_check/prompt.py`, then the block of the pull request (its
+id, the changed paths, the diff), never the title, the body, a comment or a
+commit message. The code reads the five flags and checks `merge` against
+them; it never reads `merge` as the result.
+
+Each handled head gets a `Merge gate` run (`success`, `failure` or
+`action_required`, the reason in its title and summary, and what made a
+success: the owner command or the `Merge check` run). A head with no
+`Merge check` run gets one: `success` for five false flags, `neutral` for a
+flag, an error or no call, with the flags and the reason of the model. Its
+`external_id` keeps the flags (`flags:00000`), so a later run reuses an
+answer that is newer than the last change of the base and asks the model no
+second time for one head.
 
 ## The Renovate reviewer
 
