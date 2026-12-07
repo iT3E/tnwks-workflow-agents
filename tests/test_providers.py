@@ -22,7 +22,8 @@ from support import EXAMPLES, HERE, Process, Server, base_env, fake_github, fake
 
 FAKE_CLI = os.path.join(HERE, "fake_openshell.py")
 MODEL_KEY = "test-model-gateway-key-not-a-secret"
-PROFILES = ("workflow-github-reviewer", "workflow-model-gateway")
+PROFILES = ("workflow-github-reviewer", "workflow-merge-check", "workflow-model-gateway")
+MERGE_CHECK_PERMISSIONS = {"checks": "write", "contents": "read", "pull_requests": "read"}
 
 
 def sha(text: str) -> str:
@@ -334,6 +335,62 @@ class Providers(unittest.TestCase):
                 )
                 self.assertNotIn("0xff", err)
                 self.assertEqual(len(self.github.minted), minted)
+
+    def merge_check_env(self, **extra) -> dict:
+        # One fake App serves both providers here: it may write check runs and pull requests.
+        for granted in (self.github.app_permissions, self.github.installation_permissions):
+            granted.update(checks="write", pull_requests="write")
+        return {
+            "MERGE_CHECK_GITHUB_APP_ID": fake_github_app.APP_ID,
+            "MERGE_CHECK_GITHUB_APP_KEY_FILE": self.env["GITHUB_APP_KEY_FILE"],
+            "MERGE_CHECK_GITHUB_REPOSITORY": fake_github.REPO,
+            "MERGE_CHECK_GITHUB_APP_PERMISSIONS": "checks:write,contents:read,pull_requests:read",
+        } | extra
+
+    def test_with_no_app_of_the_merge_check_its_provider_is_not_configured(self):
+        code, out, err = self.run_providers()
+        self.assertEqual(code, 0, err)
+        self.assertIn("provider github-merge-check: not configured", out.splitlines())
+        self.assertFalse((self.state / "providers" / "github-merge-check.json").exists())
+
+    def test_the_app_of_the_merge_check_makes_its_own_provider(self):
+        code, out, err = self.run_providers(**self.merge_check_env())
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        self.assertIn("provider github-reviewer: created", lines)
+        self.assertIn("provider github-merge-check: created", lines)
+        self.assertEqual(lines[-1], "workflow-providers result=ok")
+        self.assertEqual(
+            self.github.minted[-1], {"repositories": ["example-gitops"], "permissions": MERGE_CHECK_PERMISSIONS}
+        )
+        self.assertRegex(
+            err, r"(?m)^github app token \(github-merge-check\): installation 77, example-org/example-gitops only, "
+        )
+        self.assertRegex(err, r"(?m)^app-drift result=drift detail=\S+ provider=github-merge-check$")
+        stored = self.stored("providers", "github-merge-check")
+        self.assertEqual((stored["type"], stored["credential"]), ("workflow-merge-check", "GITHUB_TOKEN"))
+        self.assertNoSecret(out, err)
+        code, out, err = self.run_providers(**self.merge_check_env())
+        self.assertEqual(code, 0, err)
+        self.assertIn("provider github-merge-check: updated", out.splitlines())
+
+    def test_the_merge_check_app_may_not_ask_for_more_than_its_list(self):
+        for wanted in ("checks:write,contents:write", "checks:write,pull_requests:write", "issues:write"):
+            with self.subTest(wanted):
+                minted = len(self.github.minted)
+                code, out, err = self.run_providers(**self.merge_check_env(MERGE_CHECK_GITHUB_APP_PERMISSIONS=wanted))
+                self.assertFailedCleanly(code, out, err, "github-token", "github-merge-check")
+                self.assertIn("asks for more than the github-merge-check App may have", err)
+                self.assertIn("provider github-reviewer: ", out)
+                # The reviewer got its token; the merge check got none.
+                self.assertEqual(len(self.github.minted), minted + 1)
+
+    def test_the_merge_check_app_names_repositories_of_one_owner(self):
+        code, out, err = self.run_providers(
+            **self.merge_check_env(MERGE_CHECK_GITHUB_REPOSITORY="example-org/a,other-org/b")
+        )
+        self.assertFailedCleanly(code, out, err, "github-token", "github-merge-check")
+        self.assertIn("repositories of one owner", err)
 
     def test_each_result_line_starts_the_line(self):
         _, out, err = self.run_providers(FAKE_OPENSHELL_MODE="gateway-down")

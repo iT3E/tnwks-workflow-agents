@@ -118,7 +118,9 @@ def service(name: str, ns: str, port: int) -> dict:
 def fakes(image: str) -> list:
     support = REPO / "tests" / "support"
     files = {"fakes.py": (HERE / "fakes.py").read_text()}
-    for name in ("__init__.py", "mock_model.py", "fake_github.py", "fake_github_app.py", "cases.py"):
+    # cases.py imports each fake of an agent, so each goes with it.
+    names = ("__init__.py", "mock_model.py", "fake_github.py", "fake_github_app.py", "fake_merge_github.py", "cases.py")
+    for name in names:
         files[f"support__{name}"] = (support / name).read_text()
     items = [{"key": k, "path": k.replace("support__", "support/")} for k in files]
     out = [namespace(ns) for ns in sorted({f[0] for f in FAKES})]

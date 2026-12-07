@@ -1,0 +1,3 @@
+kind: Added
+body: 'The providers command makes the provider github-merge-check from a second GitHub App (MERGE_CHECK_GITHUB_APP_*), when it is configured, with no more than checks write and contents, pull requests and metadata read'
+time: 2026-12-07T12:01:00.000000+00:00

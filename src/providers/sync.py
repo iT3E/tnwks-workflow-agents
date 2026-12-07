@@ -13,7 +13,12 @@ the same, so the alerts and the runbook that read them still hold. Each run:
   3. updates (or creates) model-gateway with MODEL_GATEWAY_KEY;
   4. gets a new installation token of the GitHub App of the reviewer
      (github_app.py);
-  5. updates (or creates) github-reviewer with that token.
+  5. updates (or creates) github-reviewer with that token;
+  6. when MERGE_CHECK_GITHUB_APP_ID is set, does steps 4 and 5 for the
+     reviewer App of the merge check and the provider github-merge-check.
+     Its permission list may hold no more than checks:write and
+     contents, pull_requests and metadata read. With no App ID it logs
+     "provider github-merge-check: not configured" and goes on.
 
 A failure that a new token can't fix (the gateway, a profile, the model
 provider) stops the run before the token call. Each failure logs one line,
@@ -44,6 +49,10 @@ Environment:
     PROVIDER_PROFILES_DIR   the provider profiles (*.yaml). Default /etc/workflow-providers/profiles
     MODEL_GATEWAY_KEY       the key of the trust domain at the model gateway
     GITHUB_APP_*, GITHUB_REPOSITORY, GITHUB_API_URL   as in github_app.py
+    MERGE_CHECK_GITHUB_APP_ID, MERGE_CHECK_GITHUB_APP_KEY_FILE (default
+    /github-app-merge-check/private-key.pem), MERGE_CHECK_GITHUB_REPOSITORY (one
+    or more owner/name of one owner, comma separated), MERGE_CHECK_GITHUB_APP_PERMISSIONS
+                            the second App, for the provider github-merge-check
 """
 
 import hashlib
@@ -64,6 +73,7 @@ ANNOTATION = "workflow-agents/source-sha256"
 # name, profile, the env var of the credential
 MODEL_PROVIDER = ("model-gateway", "workflow-model-gateway", "MODEL_GATEWAY_KEY")
 GITHUB_PROVIDER = ("github-reviewer", "workflow-github-reviewer", "GITHUB_TOKEN")
+MERGE_CHECK_PROVIDER = ("github-merge-check", "workflow-merge-check", "GITHUB_TOKEN")
 ID_LINE = re.compile(r"^id: *(.*)$", re.MULTILINE)
 
 
@@ -87,7 +97,7 @@ class Sync:
         cli: OpenShell,
         profiles: Path,
         environ: dict[str, str],
-        mint: Callable[[dict[str, str]], str] = github_app.mint,
+        mint: Callable[..., str] = github_app.mint,
     ):
         self.cli = cli
         self.profiles = profiles
@@ -184,16 +194,23 @@ class Sync:
             for src in sorted(self.profiles.glob("*.yaml")):
                 self.profile(src, Path(tmp))
         self.provider(*MODEL_PROVIDER)
+        self.github(GITHUB_PROVIDER, github_app.REVIEWER)
+        if self.environ.get("MERGE_CHECK_GITHUB_APP_ID", "").strip():
+            self.github(MERGE_CHECK_PROVIDER, github_app.MERGE_CHECK)
+        else:
+            say(f"provider {MERGE_CHECK_PROVIDER[0]}: not configured")
+        say("workflow-providers result=ok")
+
+    def github(self, provider: tuple[str, str, str], app: github_app.App) -> None:
         # The token goes into the env of the CLI call, and nowhere else.
-        self.at = ("github-token", GITHUB_PROVIDER[0])
+        name, profile, var = provider
+        self.at = ("github-token", name)
         try:
-            token = self.mint(self.environ)
+            token = self.mint(self.environ) if app is github_app.REVIEWER else self.mint(self.environ, app=app)
         except github_app.TokenError as e:
             tell(f"github app token: {e}")
-            raise Failed("github-token", GITHUB_PROVIDER[0]) from e
-        name, profile, var = GITHUB_PROVIDER
+            raise Failed("github-token", name) from e
         self.provider(name, profile, var, env=dict(os.environ) | {var: token})
-        say("workflow-providers result=ok")
 
 
 def main(environ: dict[str, str] | None = None) -> int:

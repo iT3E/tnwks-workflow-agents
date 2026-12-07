@@ -1,0 +1,45 @@
+# The provider profile of GitHub for the merge check (OpenShell 0.1.7): the
+# calls of src/agents/merge_check/github.py and no other, on one repository.
+# The providers command imports it, and makes the provider github-merge-check
+# with a token of the reviewer App when MERGE_CHECK_GITHUB_APP_ID is set. The
+# token can write check runs and read pull requests, contents and metadata:
+# no right to merge, push, approve, comment or change a label.
+#
+# The tarball of a commit (the proof of the class lists) answers with a
+# redirect to codeload.github.com, which needs no credential. The sandbox
+# policy of the merge check must allow that host for python3.
+id: workflow-merge-check
+display_name: GitHub for the merge check
+description: Read the agent pull requests and post the check runs Merge check and Merge gate, on one repository
+category: source_control
+credentials:
+  - name: api_token
+    description: The GitHub credential of the reviewer App
+    env_vars: [GITHUB_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [api_token]
+endpoints:
+  - host: api.github.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: { method: GET, path: "/repos/example-org/example-gitops" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/pulls" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/pulls/*/files" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/pulls/*/commits" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/issues/*/comments" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/issues/*/events" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/commits/*/check-runs" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/contents/**" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/git/trees/*" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/compare/*" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/activity" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/tarball/*" }
+      - allow: { method: POST, path: "/repos/example-org/example-gitops/check-runs" }
+binaries:
+  - /usr/local/bin/python3.13
+  - /usr/local/bin/python3

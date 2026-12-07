@@ -1,0 +1,176 @@
+"""The rules of the gate that need no I/O: the skip rule, the owner command and the model answer.
+
+The rules of section 4.1.2 of the design, from the top; the first rule that
+matches decides (agent.py applies them in that order):
+
+    1  the base is not the default branch, or a skip instruction   failure
+    2  a valid owner command names this head                         success
+    3  the files, the diff or the tier file can not be read          action required
+    4  a path in the hard tier that no exception covers              action required
+    5  a file with no diff, or more than 60,000 characters of diff   action required
+    6  a privacy term or a secret in the diff                         action required, no model call
+    7  the model answer is not valid, or the call fails               action required
+    8  one of the five flags is true                                  action required
+    9  all five flags are false                                       success
+"""
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime
+
+SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+# The owner command: only /approve-merge and the full head SHA.
+COMMAND = re.compile(r"^\s*/approve-merge[ \t]+([0-9a-f]{40})\s*$")
+# The skip instructions of GitHub Actions: [skip ci], [ci skip], [no ci],
+# [skip actions], [actions skip], and the trailer skip-checks: true. Matched
+# with any case and any spaces, which is stricter than GitHub.
+SKIP = re.compile(
+    r"\[\s*(?:skip\s+ci|ci\s+skip|no\s+ci|skip\s+actions|actions\s+skip)\s*\]|skip-checks\s*:\s*true",
+    re.IGNORECASE,
+)
+FLAGS = ("grants_access", "egress_or_exposure", "deletes_data", "flux_source", "guardrail")
+ANSWER_KEYS = frozenset({"pr", *FLAGS, "merge", "reason"})
+BASE_CHANGES = ("base_ref_changed", "automatic_base_change_succeeded")
+
+SUCCESS, FAILURE, ACTION = "success", "failure", "action_required"
+
+
+@dataclass
+class Gate:
+    conclusion: str
+    reason: str
+    # What made a success: the URL of the owner command or of the Merge check run.
+    record: str = ""
+    # The result can change with no change on GitHub that the fingerprint sees
+    # (the activity API lags): the next run decides again.
+    retry: bool = False
+
+
+def when(stamp: str | None) -> datetime | None:
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def skip_marker(pr: dict, commits: list[dict]) -> str | None:
+    """Where the pull request holds a skip instruction of GitHub Actions, or None."""
+    for where in ("title", "body"):
+        if SKIP.search(pr.get(where) or ""):
+            return f"its {where}"
+    for c in commits:
+        if SKIP.search((c.get("commit") or {}).get("message") or ""):
+            return f"the message of commit {str(c.get('sha', ''))[:7]}"
+    return None
+
+
+def base_is_default(pr: dict) -> bool:
+    base = pr.get("base") or {}
+    default = (base.get("repo") or {}).get("default_branch")
+    return bool(default) and base.get("ref") == default
+
+
+def rule_1(pr: dict, commits: list[dict]) -> Gate | None:
+    if not base_is_default(pr):
+        return Gate(FAILURE, f"the base {(pr.get('base') or {}).get('ref')} is not the default branch")
+    marker = skip_marker(pr, commits)
+    if marker:
+        return Gate(FAILURE, f"{marker} holds a skip instruction of GitHub Actions; take it out and push again")
+    return None
+
+
+def candidates(comments: list[dict]) -> list[dict]:
+    """The comments that hold an owner command in their form, whoever wrote them."""
+    return [c for c in comments if COMMAND.match(c.get("body") or "")]
+
+
+def newest_base_change(events: list[dict]) -> datetime | None:
+    stamps = [when(e.get("created_at")) for e in events if e.get("event") in BASE_CHANGES]
+    stamps = [s for s in stamps if s]
+    return max(stamps) if stamps else None
+
+
+def pushed_at(activity: list[dict], head_sha: str) -> datetime | None:
+    """The time of the newest push that made the head, from the activity of the branch."""
+    stamps = [when(e.get("timestamp")) for e in activity if e.get("after") == head_sha]
+    stamps = [s for s in stamps if s]
+    return max(stamps) if stamps else None
+
+
+def command_problem(
+    comment: dict, owner_id: int, head_sha: str, pushed: datetime | None, base_changed: datetime | None
+) -> str | None:
+    """Why a comment in the form of the command does not approve this head, or None when it does."""
+    user = comment.get("user") or {}
+    m = COMMAND.match(comment.get("body") or "")
+    if not m:
+        return "not the command"
+    if user.get("id") != owner_id or isinstance(user.get("id"), bool) or user.get("type") != "User":
+        return "not from the user account of the owner"
+    if comment.get("performed_via_github_app"):
+        return "posted through an App"
+    if m.group(1) != head_sha:
+        return f"it names {m.group(1)[:7]}, not the head"
+    made = when(comment.get("created_at"))
+    if made is None:
+        return "no time"
+    if pushed is None:
+        return "no push of the head in the activity of the branch yet"
+    if made <= pushed:
+        return "older than the push of the head"
+    if base_changed is not None and made <= base_changed:
+        return "older than the last change of the base"
+    return None
+
+
+def parse_answer(text: str, pr_id: str) -> tuple[dict[str, bool], str]:
+    """The five flags and the reason of a valid answer for the block of pr_id (<owner>/<repo>#<n>).
+    ValueError says why an answer is not valid (rule 7)."""
+    text = (text or "").strip()
+    if not text or "\n" in text:
+        raise ValueError("the answer is not one line")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise ValueError("the answer is not JSON") from None
+    if not isinstance(data, dict):
+        raise ValueError("the answer is not a JSON object")
+    if set(data) != ANSWER_KEYS:
+        raise ValueError("the answer does not have exactly the keys of the prompt")
+    flags = {}
+    for name in FLAGS:
+        if not isinstance(data[name], bool):
+            raise ValueError(f"{name} is not a JSON boolean")
+        flags[name] = data[name]
+    want = "no" if any(flags.values()) else "yes"
+    if data["merge"] != want:
+        raise ValueError(f"merge is {data['merge']!r}, but the flags say {want!r}")
+    if not isinstance(data["pr"], str):
+        raise ValueError("pr is not a text")
+    if data["pr"] != pr_id:
+        # An answer for another id, such as a fake block inside the diff, does not count.
+        raise ValueError("pr is not the id of this pull request")
+    if not isinstance(data["reason"], str):
+        raise ValueError("the reason is not a text")
+    return flags, data["reason"]
+
+
+def flags_code(flags: dict[str, bool]) -> str:
+    return "".join("1" if flags[name] else "0" for name in FLAGS)
+
+
+def flags_of(code: str) -> dict[str, bool] | None:
+    if not re.fullmatch(r"[01]{5}", code or ""):
+        return None
+    return {name: bit == "1" for name, bit in zip(FLAGS, code)}
+
+
+def from_flags(flags: dict[str, bool], record: str) -> Gate:
+    """Rules 8 and 9: the result from the flags only."""
+    raised = [name for name in FLAGS if flags[name]]
+    if raised:
+        return Gate(ACTION, f"the model check set {', '.join(raised)}: the owner decides")
+    return Gate(SUCCESS, "the model check set no flag", record=record)
