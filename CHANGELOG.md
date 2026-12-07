@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.3.9 - 2026-12-07
+
+### Fixed
+
+* Dependency updates: fix(python): update boto to 1.44.19 (#44)
+
 ## v0.3.8 - 2026-11-30
 
 ### Fixed
