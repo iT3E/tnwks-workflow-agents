@@ -27,6 +27,6 @@ jobs:
     name: privacy
     permissions:
       contents: read
-    uses: iT3E/github-workflows/.github/workflows/privacy.yaml@774bf24a4b3e9eaf7ec408ce332fbd267dc6d223 # v1.11.3
+    uses: iT3E/github-workflows/.github/workflows/privacy.yaml@041dcc5335d4a7295b590424b825486907372e0e # v1.11.5
     secrets:
       PRIVACY_TERMS: ${{ secrets.PRIVACY_TERMS }}
