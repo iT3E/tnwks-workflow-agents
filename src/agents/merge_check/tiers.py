@@ -208,7 +208,7 @@ def content_reason(rules: list[str], f: dict, parse_yaml=None) -> str | None:
     """Why a changed file is in the hard tier by its content, or None.
 
     f holds "filename", "previous_filename", "status", "patch", and from the
-    caller "mode" (at the head), "head" and "base" (the texts, None when the
+    caller "mode" and "base_mode" (at the head and the base), "head" and "base" (the texts, None when the
     file is not there). parse_yaml(text) raises ValueError for a YAML text
     that does not parse or that repeats a key."""
     removed = f.get("status") == "removed"
@@ -218,7 +218,7 @@ def content_reason(rules: list[str], f: dict, parse_yaml=None) -> str | None:
             return f"an encrypted file: {shown}"
         if any(SOPS_TEXT.search(f.get(which) or "") for which in ("head", "base")):
             return f"encrypted content: {shown}"
-    if "link_or_submodule" in rules and not removed and f.get("mode") in LINK_MODES:
+    if "link_or_submodule" in rules and (f.get("mode") in LINK_MODES or f.get("base_mode") in LINK_MODES):
         return f"a link or a submodule: {shown}"
     if "path_out_of_folder" in rules and not removed:
         out = path_out(f["filename"], f.get("patch") or "")

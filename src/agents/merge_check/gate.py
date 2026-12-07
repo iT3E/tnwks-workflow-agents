@@ -126,8 +126,9 @@ def command_problem(
     return None
 
 
-def parse_answer(text: str) -> tuple[dict[str, bool], str]:
-    """The five flags and the reason of a valid answer. ValueError says why an answer is not valid (rule 7)."""
+def parse_answer(text: str, pr_id: str) -> tuple[dict[str, bool], str]:
+    """The five flags and the reason of a valid answer for the block of pr_id (<owner>/<repo>#<n>).
+    ValueError says why an answer is not valid (rule 7)."""
     text = (text or "").strip()
     if not text or "\n" in text:
         raise ValueError("the answer is not one line")
@@ -147,8 +148,11 @@ def parse_answer(text: str) -> tuple[dict[str, bool], str]:
     want = "no" if any(flags.values()) else "yes"
     if data["merge"] != want:
         raise ValueError(f"merge is {data['merge']!r}, but the flags say {want!r}")
-    if not isinstance(data["pr"], (str, int)) or isinstance(data["pr"], bool):
+    if not isinstance(data["pr"], str):
         raise ValueError("pr is not a text")
+    if data["pr"] != pr_id:
+        # An answer for another id, such as a fake block inside the diff, does not count.
+        raise ValueError("pr is not the id of this pull request")
     if not isinstance(data["reason"], str):
         raise ValueError("the reason is not a text")
     return flags, data["reason"]

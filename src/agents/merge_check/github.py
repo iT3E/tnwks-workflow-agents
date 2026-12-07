@@ -97,7 +97,7 @@ class Repo:
         return self._pages(f"/issues/{number}/events")
 
     def check_runs(self, sha: str) -> list[dict]:
-        data = self._get(f"/commits/{sha}/check-runs", params={"per_page": 100}).json()
+        data = self._get(f"/commits/{sha}/check-runs", params={"per_page": 100, "filter": "latest"}).json()
         runs = data.get("check_runs") if isinstance(data, dict) else None
         if not isinstance(runs, list):
             raise GitHubError("GET check-runs: no list")
@@ -127,12 +127,20 @@ class Repo:
             # A binary file: it has no diff either, so rule 5 sends it to the owner.
             return None
 
-    def tree(self, ref: str) -> dict[str, str]:
-        """Each file of a commit, by path, with its mode."""
+    def tree_entries(self, ref: str) -> dict[str, dict]:
+        """Each file of a commit, by path, with its mode and its blob sha."""
         data = self._get(f"/git/trees/{quote(ref, safe='')}", params={"recursive": "1"}).json()
         if not isinstance(data, dict) or data.get("truncated") or not isinstance(data.get("tree"), list):
             raise GitHubError("GET tree: the tree is cut or not there")
-        return {e["path"]: e.get("mode", "") for e in data["tree"] if e.get("type") in ("blob", "commit")}
+        return {
+            e["path"]: {"mode": e.get("mode", ""), "sha": e.get("sha")}
+            for e in data["tree"]
+            if e.get("type") in ("blob", "commit")
+        }
+
+    def tree(self, ref: str) -> dict[str, str]:
+        """Each file of a commit, by path, with its mode."""
+        return {path: e["mode"] for path, e in self.tree_entries(ref).items()}
 
     def merge_base(self, base: str, head: str) -> str:
         data = self._get(f"/compare/{base}...{head}").json()

@@ -7,25 +7,31 @@ is a number at both.
 classlist: the made class lists of the Flux admission policy.
   1. The text outside the blocks of classlist.py is the same at the base and the head.
   2. "classlist.py check" of the default branch passes on the tree of the head.
-  3. Build Success is green on the head.
-  4. Each name that leaves a made list is gone from the Flux tree of the head.
+  3. The newest Build Success run of the GitHub Actions App is green on the head, and no
+     other App posted a run of that name.
+  4. Each name that leaves a made list is gone from the Flux tree of the head, and the head
+     names no Flux Kustomization that the base does not.
 The tree of a commit is the folder kubernetes/ of its tarball (tree_of); the
 script of the default branch runs over it as data, in a child process.
 """
 
 import io
 import json
+import math
 import shutil
 import subprocess
 import sys
 import tarfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .prompt import NUMBER_KEYS
+from .scan import child_env
 
 PASS, FAIL, WAIT = "pass", "fail", "wait"
 BUILD_CHECK = "Build Success"
+ACTIONS_APP = {"slug": "github-actions", "id": 15368}
 CLASSLIST_BEGIN = "# BEGIN classlist.py"
 CLASSLIST_END = "# END classlist.py"
 TREE_ROOT = "kubernetes/"
@@ -51,11 +57,17 @@ def _strict_json(text: str):
             out[k] = v
         return out
 
-    return json.loads(text, object_pairs_hook=pairs)
+    def constant(name):
+        raise ValueError(f"{name} is not a number limit")
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
 
 
 def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """A finite JSON number: no NaN or Infinity, no 1e999 (which reads as infinity)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value)
 
 
 def _changed(a, b, path: list[str], out: list[str]) -> None:
@@ -109,7 +121,8 @@ def number_keys(base: str | None, head: str | None) -> Proof:
 
 
 def outside_blocks(text: str) -> str | None:
-    """The text with each block of classlist.py taken out, or None when no block is there."""
+    """The text with the lines inside each block of classlist.py taken out, or None when no block is
+    there. The marker lines stay, so a change on a marker line is a change outside the block."""
     out, inside, blocks = [], False, 0
     for line in text.splitlines():
         s = line.strip()
@@ -117,11 +130,12 @@ def outside_blocks(text: str) -> str | None:
             if inside:
                 return None
             inside, blocks = True, blocks + 1
-            out.append("<block>")
+            out.append(line)
         elif s == CLASSLIST_END:
             if not inside:
                 return None
             inside = False
+            out.append(line)
         elif not inside:
             out.append(line)
     if inside or not blocks:
@@ -129,14 +143,26 @@ def outside_blocks(text: str) -> str | None:
     return "\n".join(out)
 
 
-def build_state(check_runs: list[dict]) -> str:
-    """PASS when Build Success is green on the head, FAIL when it ended in another way, else WAIT."""
+def _from_actions(run: dict) -> bool:
+    app = run.get("app") or {}
+    return app.get("slug") == ACTIONS_APP["slug"] and app.get("id") == ACTIONS_APP["id"]
+
+
+def build_state(check_runs: list[dict]) -> tuple[str, str]:
+    """The state of proof 3 and why. Only the newest Build Success run of the GitHub Actions App
+    counts: PASS when it is green, WAIT while it runs or when there is none yet, FAIL when it ended
+    in another way or when another App posted a run of that name."""
     runs = [r for r in check_runs if r.get("name") == BUILD_CHECK]
-    if any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs):
-        return PASS
-    if runs and all(r.get("status") == "completed" for r in runs):
-        return FAIL
-    return WAIT
+    if any(not _from_actions(r) for r in runs):
+        return FAIL, f"classlist: a {BUILD_CHECK} run of another App than GitHub Actions is on the head"
+    if not runs:
+        return WAIT, f"classlist: waits for {BUILD_CHECK} on the head"
+    last = max(runs, key=lambda r: r.get("id") or 0)
+    if last.get("status") != "completed":
+        return WAIT, f"classlist: waits for {BUILD_CHECK} on the head"
+    if last.get("conclusion") != "success":
+        return FAIL, f"classlist: {BUILD_CHECK} is not green on the head"
+    return PASS, ""
 
 
 def tree_of(tarball: bytes, into: Path) -> None:
@@ -172,6 +198,7 @@ def run_script(root: Path, script: str, script_text: str, command: str) -> subpr
         check=False,
         cwd=root,
         stdin=subprocess.DEVNULL,
+        env=child_env(str(root)),
     )
 
 
@@ -239,11 +266,9 @@ def classlist(
         return Proof(FAIL, "classlist: the markers of the made block are not there")
     if a != b:
         return Proof(FAIL, "classlist: the text outside the made block changed")
-    build = build_state(check_runs)
-    if build == FAIL:
-        return Proof(FAIL, f"classlist: {BUILD_CHECK} is not green on the head")
-    if build == WAIT:
-        return Proof(WAIT, f"classlist: waits for {BUILD_CHECK} on the head")
+    build, why = build_state(check_runs)
+    if build != PASS:
+        return Proof(build, why)
     try:
         head_root, base_root, script, script_text = trees()
         done = run_script(head_root, script, script_text, "check")
@@ -256,9 +281,25 @@ def classlist(
                 return Proof(FAIL, f"classlist: classlist.py json fails on the {which}")
             lists[which] = made_names(json.loads(out.stdout))
         left = {k: lists["base"][k] - lists["head"][k] for k in lists["base"]}
-        there = still_there(left, flux_names(head_root))
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        head_names = flux_names(head_root)
+        there = still_there(left, head_names)
+        new = sorted(head_names["kustomizations"] - flux_names(base_root)["kustomizations"])
+    except (
+        OSError,
+        ValueError,
+        subprocess.SubprocessError,
+        tarfile.TarError,
+        EOFError,
+        zlib.error,
+        RecursionError,
+        TypeError,
+        KeyError,
+        AttributeError,
+    ) as e:
         return Proof(FAIL, f"classlist: the proof could not run ({type(e).__name__})")
     if there:
         return Proof(FAIL, f"classlist: {', '.join(there[:5])} leaves a made list but is still in the Flux tree")
+    if new:
+        # A class app can move to a model-tier folder under a new name; a new Kustomization stays with the owner.
+        return Proof(FAIL, f"classlist: the head adds the Flux Kustomization {', '.join(new[:5])}")
     return Proof(PASS, "classlist: the made lists are the lists of the head, and each name that leaves is gone")

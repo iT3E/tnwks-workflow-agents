@@ -161,7 +161,8 @@ The `merge-check` agent adds:
 
 | Variable | What it holds |
 | --- | --- |
-| `MODEL_GATEWAY_URL`, `MODEL_GATEWAY_KEY`, `MODEL_ID`, `MODEL_MAX_TOKENS` | As for the Renovate reviewer. `MODEL_ID` defaults to `agents-workflows`, the LiteLLM name of the workflow agents |
+| `MODEL_GATEWAY_URL`, `MODEL_GATEWAY_KEY`, `MODEL_MAX_TOKENS` | As for the Renovate reviewer |
+| `MODEL_ID` | Unset or `agents-workflows`, the LiteLLM name of the workflow agents. Another name is a config error: a move of the model is a change of that name in LiteLLM |
 | `MERGE_CHECK_EFFORT` | Optional: the effort of the one call, default `high` |
 | `MERGE_CHECK_MODEL_TIMEOUT_SECONDS` | Optional: the time of the one call, default 300. A timeout sends the head to the owner |
 | `GITHUB_TOKEN` | The token of the reviewer App, from the provider `github-merge-check` |
@@ -351,19 +352,23 @@ reasons for each rule.
 For each such pull request the code reads the comments and the check runs
 of the head. When the last `Merge gate` run of the reviewer App on the head
 was made from the same inputs (a fingerprint in its `external_id`), the run
-goes on. Else it applies these rules from the top; the first that matches
-decides:
+goes on. The inputs are those of the pull request (head, base, draft state,
+title, body, comments, check runs of other Apps), the blobs on the default
+branch of the tier file, the betterleaks config and each exception script,
+and a hash of the code of the agent. So a change of one of them on the
+default branch decides each open head again. Else it applies these rules
+from the top; the first that matches decides:
 
 | # | When | `Merge gate` |
 | --- | --- | --- |
 | 1 | The base is not the default branch, or the title, the body or a commit message holds a skip instruction of GitHub Actions | `failure` |
 | 2 | A valid owner command names this head | `success` |
 | - | The pull request is a draft | `action_required`, no model call |
-| 3 | The files, the diff or the tier file can not be read, or the tier file is not valid | `action_required` |
+| 3 | The files, the diff or the tier file can not be read, the tier file is not valid, the pull request has more than 100 files, a path holds a control character, or the code fails on the head | `action_required` |
 | 4 | A path, a marked block or a content rule of the hard tier, that no proven exception covers | `action_required` |
 | 5 | A file has no diff, or the diff has more than 60,000 characters | `action_required` |
 | 6 | The diff holds a privacy term or a secret (betterleaks, with the config of the default branch), or the scan can not run | `action_required`, no model call |
-| 7 | The call fails or times out, or the answer is not one JSON line with five JSON booleans and a `merge` that matches them | `action_required` |
+| 7 | The call fails or times out, or the answer is not one JSON line with the id of the pull request, five JSON booleans and a `merge` that matches them | `action_required` |
 | 8 | One of the five flags is true | `action_required` |
 | 9 | All five flags are false | `success` |
 
@@ -380,7 +385,11 @@ the head): `[hard] paths`, `[[hard.blocks]]` (a file and two marker lines),
 `classlist` (with `script`, the path of the generator). A pattern, a block
 or an exception that matches no file of the default branch is an error. The
 proof `classlist` runs the generator of the default branch over the tree of
-the head and of the merge base, as data, in a child process.
+the head and of the merge base, as data, in a child process with no
+variable of the run but `PATH`, `LANG` and `HOME`. It counts only the newest
+`Build Success` run of the GitHub Actions App on the head; a run of that
+name by another App fails the proof. A head that adds a Flux Kustomization
+stays with the owner.
 
 The model call is one request with no tools: the prompt of
 `src/agents/merge_check/prompt.py`, then the block of the pull request (its
@@ -396,6 +405,12 @@ flag, an error or no call, with the flags and the reason of the model. Its
 `external_id` keeps the flags (`flags:00000`), so a later run reuses an
 answer that is newer than the last change of the base and asks the model no
 second time for one head.
+
+An error of the code on one head sends that head to the owner (rule 3, the
+type of the error and its line in the summary) and the run goes on with the
+next head and repository. The run then ends as failed, with the count of
+such heads, so the alert of the schedule fires. An error of GitHub on the
+list of pull requests or on a post fails the repository.
 
 ## The Renovate reviewer
 

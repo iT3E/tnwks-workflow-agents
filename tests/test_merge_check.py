@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import string
+import tempfile
 import unittest
 from unittest import mock
 
@@ -481,6 +482,243 @@ class ClassList(Base):
         self.assertEqual(head["gate"], "success")
         self.assertEqual(ask.texts, [])
 
+    def removed(self):
+        self.head(class_files(["app-a"]), drop=("kubernetes/apps/b/ks.yaml",))
+
+    def test_a_build_success_that_failed_keeps_the_file_with_the_owner(self):
+        self.removed()
+        self.gh.checks[0].update(conclusion="failure")
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("Build Success is not green", head["reason"])
+
+    def test_only_the_newest_build_success_of_github_actions_counts(self):
+        self.removed()
+        older = self.gh.checks[0] | {"id": 0, "conclusion": "failure"}
+        newer = self.gh.checks[0] | {"id": 2, "conclusion": "failure"}
+        self.gh.checks.append(older)
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "success", head)
+        self.gh.checks.append(newer)
+        head, _ = self.run_once()
+        self.assertIn("Build Success is not green", head["reason"])
+
+    def test_a_build_success_of_another_app_fails_the_proof(self):
+        self.removed()
+        green = self.gh.checks[0]
+        apps = {
+            "an agent App next to the run of Actions": [
+                green,
+                green | {"id": 2, "app": {"id": 501, "slug": "example-agent"}},
+            ],
+            "only another App": [green | {"app": {"id": 501, "slug": "example-agent"}}],
+            "the id of Actions with another slug": [green | {"app": {"id": 15368, "slug": "other"}}],
+        }
+        for name, checks in apps.items():
+            with self.subTest(name):
+                self.gh.posted.clear()
+                self.gh.checks = checks
+                head, _ = self.run_once()
+                self.assertEqual(head["gate"], "action_required")
+                self.assertIn("of another App than GitHub Actions", head["reason"])
+
+    def test_a_new_flux_kustomization_in_the_head_stays_with_the_owner(self):
+        self.head(
+            class_files(["app-a"]) | {"kubernetes/apps/model-tier/b/ks.yaml": ks("app-b-renamed")},
+            drop=("kubernetes/apps/b/ks.yaml",),
+        )
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("adds the Flux Kustomization flux-system/app-b-renamed", head["reason"])
+
+    def test_a_tarball_that_does_not_read_fails_the_proof_and_not_the_run(self):
+        self.removed()
+        self.gh.tarball = lambda files: b"not a tarball"
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("the proof could not run (ReadError)", head["reason"])
+        self.assertNotIn("error", head)
+
+
+class MainInputs(Base):
+    """The gate reads the tier file, the betterleaks config and the exception scripts of the
+    default branch, and the code: a change of one of them decides each open head again."""
+
+    def test_a_tier_file_of_main_that_adds_the_path_sends_a_green_head_to_the_owner(self):
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "success", head)
+        hard = fm.TIERS.replace('  ".github/",', f'  ".github/",\n  "{fm.PATH}",')
+        self.gh.main = self.gh.main | {tiers.PATH: hard}
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], "action_required", head)
+        self.assertIn(f"rule 4: the hard tier: {fm.PATH}", head["reason"])
+        self.assertEqual(ask.texts, [])
+
+    def test_a_head_held_by_rule_3_is_decided_again_once_main_has_a_tier_file(self):
+        text = self.gh.main.pop(tiers.PATH)
+        head, ask = self.run_once()
+        self.assertIn("rule 3", head["reason"])
+        self.assertEqual(ask.texts, [])
+        self.gh.main[tiers.PATH] = text
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], "success", head)
+        self.assertEqual(len(ask.texts), 1)
+
+    def test_a_new_betterleaks_config_or_script_decides_again_with_no_second_call(self):
+        self.run_once()
+        script = "kubernetes/apps/flux-system/admission/classlist.py"
+        for path in (".betterleaks.toml", script):
+            with self.subTest(path):
+                self.gh.main = self.gh.main | {path: self.gh.main[path] + "# changed\n"}
+                head, ask = self.run_once()
+                self.assertEqual(head["result"], "success", head)
+                self.assertEqual(ask.texts, [])
+        self.assertEqual(self.run_once()[0]["result"], "unchanged")
+
+    def test_a_new_version_of_the_code_decides_again(self):
+        self.run_once()
+        with mock.patch.object(agent, "CODE_VERSION", "another"):
+            head, ask = self.run_once()
+        self.assertEqual(head["result"], "success", head)
+        self.assertEqual(ask.texts, [])
+
+
+class FailClosed(Base):
+    def test_a_model_answer_older_than_a_change_of_the_base_is_asked_again(self):
+        self.run_once()  # the answer is made at 12:00 in the fake
+        self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T13:00:00Z"}]
+        self.gh.add_comment("A note.", user_id=77)
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], "success", head)
+        self.assertEqual(len(ask.texts), 1)
+
+    def test_a_model_answer_newer_than_the_change_of_the_base_still_counts(self):
+        self.run_once()
+        self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T11:00:00Z"}]
+        self.gh.add_comment("A note.", user_id=77)
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], "success", head)
+        self.assertEqual(ask.texts, [])
+
+    def test_more_than_100_files_go_to_the_owner_with_no_call(self):
+        self.gh.files = [fm.file_entry(f"docs/f{i}.md") for i in range(agent.MAX_FILES + 1)]
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn(f"more than {agent.MAX_FILES} files", head["reason"])
+        self.assertEqual(ask.texts, [])
+
+    def test_a_path_with_a_control_character_goes_to_the_owner_with_no_call(self):
+        for name in ("docs/a\nb.md", "docs/a\u2028b.md", "docs/a\x1bb.md", "docs/a\x85b.md"):
+            for entry in (fm.file_entry(name), fm.file_entry("docs/b.md", status="renamed", previous_filename=name)):
+                with self.subTest(name=repr(name), renamed="previous_filename" in entry):
+                    self.gh.posted.clear()
+                    self.gh.files = [entry]
+                    head, ask = self.run_once()
+                    self.assertEqual(head["gate"], "action_required")
+                    self.assertIn("control character", head["reason"])
+                    self.assertEqual(ask.texts, [])
+
+    def test_a_renamed_file_on_an_exception_path_stays_in_the_hard_tier(self):
+        path = "kubernetes/apps/ai/agents/example/agent/config/openclaw.json"
+        old = path.replace("/example/", "/other/")
+        data = json.loads(fm.AGENT_CONFIG)
+        data["tools"]["codeMode"]["timeoutMs"] = 60000
+        self.gh.base = self.gh.base | {old: fm.AGENT_CONFIG}
+        self.gh.head = self.gh.head | {path: json.dumps(data, indent=2)}
+        # GitHub names a rename "renamed"; an entry with an old name and another status is held all the same.
+        for status in ("renamed", "modified"):
+            with self.subTest(status):
+                self.gh.posted.clear()
+                self.gh.files = [fm.file_entry(path, "@@ -1 +1 @@\n-a\n+b", status=status, previous_filename=old)]
+                head, ask = self.run_once()
+                self.assertEqual(head["gate"], "action_required")
+                self.assertIn(f"rule 4: the hard tier: {path}", head["reason"])
+                self.assertEqual(ask.texts, [])
+
+    @unittest.skipUnless(HAS_YAML, "needs PyYAML")
+    def test_rule_4_unparsed_yaml(self):
+        path = "kubernetes/apps/x/app/values.yaml"
+        cases = {
+            "no parse at the head": ("x: [1\n", "x: 1\n"),
+            "a repeated key at the head": ("a: 1\na: 2\n", "a: 1\n"),
+            "no parse at the base": ("x: 1\n", "x: [1\n"),
+        }
+        for name, (head_text, base_text) in cases.items():
+            with self.subTest(name):
+                self.gh.posted.clear()
+                self.gh.head = self.gh.head | {path: head_text}
+                self.gh.base = self.gh.base | {path: base_text}
+                self.gh.files = [fm.file_entry(path, "@@ -1 +1 @@\n-a\n+b")]
+                head, ask = self.run_once()
+                self.assertEqual(head["gate"], "action_required")
+                self.assertIn("does not parse as YAML", head["reason"])
+                self.assertEqual(ask.texts, [])
+        self.gh.posted.clear()
+        self.gh.head[path], self.gh.base[path] = "a: 2\n<<: {b: 1}\n", "a: 1\n"
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "success", head)
+
+    def test_rule_4_a_link_at_the_base_counts_too(self):
+        path = "docs/link"
+        self.gh.base_modes = {path: "120000"}
+        self.gh.base = self.gh.base | {path: "../x"}
+        for status in ("removed", "modified"):
+            with self.subTest(status):
+                self.gh.posted.clear()
+                self.gh.head = {k: v for k, v in self.gh.head.items() if k != path}
+                if status == "modified":
+                    self.gh.head[path] = "now a file\n"
+                self.gh.files = [fm.file_entry(path, "@@ -1 +1 @@\n-../x\n+now a file", status=status)]
+                head, ask = self.run_once()
+                self.assertIn("a link or a submodule", head["reason"])
+                self.assertEqual(ask.texts, [])
+
+    def test_an_answer_for_another_pull_request_is_not_valid(self):
+        head, _ = self.run_once(Ask(answer(pr=f"{fm.REPO}#{fm.NUMBER + 1}")))
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("rule 7: the model answer is not valid: pr is not the id", head["reason"])
+
+
+class OneHeadFails(Base):
+    """An error on one head sends that head to the owner; the run goes on and ends as failed."""
+
+    def setUp(self):
+        super().setUp()
+        self.second = self.gh.second_pull()
+        real = agent.Run.decide
+
+        def decide(run, pr, *args):
+            if pr["number"] == fm.NUMBER:
+                raise KeyError("an input the code does not expect")
+            return real(run, pr, *args)
+
+        patch = mock.patch.object(agent.Run, "decide", decide)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.ask = Ask(answer(pr=f"{fm.REPO}#{self.second['number']}"))
+
+    def test_the_head_goes_to_the_owner_and_the_next_head_still_gets_its_gate(self):
+        heads = agent.run_repo(fm.REPO, ask=self.ask)
+        self.assertEqual([h["pr"] for h in heads], [fm.NUMBER, self.second["number"]])
+        first, second = heads
+        self.assertEqual(first["gate"], "action_required")
+        self.assertRegex(first["reason"], r"^rule 3: an error in the merge check \(KeyError at agent\.py:\d+\)")
+        self.assertNotIn("does not expect", first["reason"])
+        self.assertEqual(second["gate"], "success", second)
+        gates = {g["head_sha"]: g for g in self.gh.gates()}
+        self.assertEqual(gates[fm.HEAD]["external_id"], "fp:retry")
+        self.assertEqual(gates[fm.HEAD]["conclusion"], "action_required")
+        checks = {c["head_sha"]: c for c in self.gh.check_posts()}
+        self.assertEqual(checks[fm.HEAD]["conclusion"], "neutral")
+        self.assertIn("KeyError", checks[fm.HEAD]["output"]["summary"])
+        self.assertEqual(gates[self.second["head"]["sha"]]["conclusion"], "success")
+
+    def test_the_run_ends_as_failed_after_each_head_has_its_gate(self):
+        with mock.patch.object(agent.model, "ask", self.ask):
+            with self.assertRaisesRegex(RuntimeError, r"1 head\(s\) had an error: .*#7 \(KeyError"):
+                asyncio.run(merge_check.invoke({"repos": [fm.REPO]}))
+        self.assertEqual(len(self.gh.gates()), 2)
+
 
 class Units(unittest.TestCase):
     def test_path_patterns(self):
@@ -523,10 +761,43 @@ class Units(unittest.TestCase):
         self.assertFalse(scan.has_term("anexample-namex", terms))
 
     def test_the_answer(self):
-        flags, reason = gate.parse_answer(answer())
+        pr_id = f"{fm.REPO}#{fm.NUMBER}"
+        flags, reason = gate.parse_answer(answer(), pr_id)
         self.assertFalse(any(flags.values()))
         self.assertEqual(reason, "fine")
-        self.assertTrue(gate.parse_answer(answer(deletes_data=True))[0]["deletes_data"])
+        self.assertTrue(gate.parse_answer(answer(deletes_data=True), pr_id)[0]["deletes_data"])
+        for pr in (f"{fm.REPO}#{fm.NUMBER + 1}", fm.NUMBER, f"other-org/example-gitops#{fm.NUMBER}", ""):
+            with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, "^pr is not"):
+                gate.parse_answer(answer(pr=pr), pr_id)
+
+    def test_a_marker_line_of_the_made_block_is_compared(self):
+        text = "rules: []\n# BEGIN classlist.py: made\n# {}\n# END classlist.py\n"
+        same = text.replace("# {}", '# {"a": 1}')
+        self.assertEqual(proofs.outside_blocks(text), proofs.outside_blocks(same))
+        for changed in (text.replace("made", "made rules: [x]"), text.replace("# BEGIN", "  # BEGIN")):
+            with self.subTest(changed):
+                self.assertNotEqual(proofs.outside_blocks(text), proofs.outside_blocks(changed))
+
+    def test_a_number_limit_is_a_finite_number(self):
+        for value in ("1e999", "-1e999", "NaN", "Infinity", "-Infinity"):
+            with self.subTest(value):
+                head = fm.AGENT_CONFIG.replace("30000", value)
+                self.assertEqual(proofs.number_keys(fm.AGENT_CONFIG, head).status, proofs.FAIL)
+        finite = fm.AGENT_CONFIG.replace("30000", "1.5e4")
+        self.assertEqual(proofs.number_keys(fm.AGENT_CONFIG, finite).status, proofs.PASS)
+
+    def test_the_child_processes_get_no_terms_and_no_token(self):
+        secret_env = {"PRIVACY_TERMS": "term", "GITHUB_TOKEN": "t", "MODEL_GATEWAY_KEY": "k"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, secret_env):
+            self.assertEqual(set(scan.child_env(tmp)), {"PATH", "LANG", "HOME"})
+            fake = os.path.join(tmp, "betterleaks")
+            with open(fake, "w", encoding="utf-8") as f:
+                f.write('#!/bin/sh\n[ -n "$PRIVACY_TERMS$GITHUB_TOKEN$MODEL_GATEWAY_KEY" ] && exit 3\nexit 0\n')
+            os.chmod(fake, 0o755)
+            self.assertFalse(scan.has_secret("text", "title = 'x'\n", binary=fake))
+            script = "import os, sys\nsys.exit(3 if {'PRIVACY_TERMS', 'GITHUB_TOKEN'} & set(os.environ) else 0)\n"
+            done = proofs.run_script(proofs.Path(tmp), "s/check.py", script, "json")
+            self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class Config(unittest.TestCase):
@@ -550,7 +821,10 @@ class Config(unittest.TestCase):
         }
         with mock.patch.dict(os.environ, good, clear=True):
             merge_check.check_config()
-        for name, value in {"PRIVACY_TERMS": "", "MERGE_CHECK_OWNER_ID": "me", "MERGE_CHECK_EFFORT": "huge"}.items():
+        with mock.patch.dict(os.environ, good | {"MODEL_ID": "agents-workflows"}, clear=True):
+            merge_check.check_config()
+        bad = {"PRIVACY_TERMS": "", "MERGE_CHECK_OWNER_ID": "me", "MERGE_CHECK_EFFORT": "huge", "MODEL_ID": "another"}
+        for name, value in bad.items():
             with self.subTest(name), mock.patch.dict(os.environ, good | {name: value}, clear=True):
                 with self.assertRaises(ConfigError):
                     merge_check.check_config()

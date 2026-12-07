@@ -3,6 +3,7 @@ the files of three commits (the default branch, the merge base and the head), an
 runs that the merge check posts. Test data only.
 """
 
+import hashlib
 import io
 import json
 import re
@@ -71,6 +72,14 @@ MAIN_FILES = {
 }
 
 
+ACTIONS_APP = {"id": 15368, "slug": "github-actions"}
+
+
+def blob_sha(text: str) -> str:
+    data = text.encode()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324  (the id of a git blob)
+
+
 def file_entry(path: str, patch: str | None = PATCH, status: str = "modified", **extra) -> dict:
     f = {"filename": path, "status": status, "additions": 1, "deletions": 1}
     if patch is not None:
@@ -84,6 +93,7 @@ class FakeMergeGitHub:
         self.base = dict(MAIN_FILES)
         self.head = dict(MAIN_FILES) | {PATH: "spec:\n  chart:\n    spec:\n      version: 1.5.0\n"}
         self.modes: dict[str, str] = {}
+        self.base_modes: dict[str, str] = {}
         self.pull = {
             "number": NUMBER,
             "state": "open",
@@ -113,8 +123,10 @@ class FakeMergeGitHub:
         self.events: list[dict] = []
         self.activity = [{"activity_type": "push", "after": HEAD, "timestamp": "2026-12-07T08:00:00Z"}]
         self.checks = [
-            {"id": 1, "name": "Build Success", "status": "completed", "conclusion": "success", "app": {"id": 15368}}
+            {"id": 1, "name": "Build Success", "status": "completed", "conclusion": "success", "app": ACTIONS_APP}
         ]
+        # A second open pull request of the agent, with the same files: set by second_pull().
+        self.second: dict | None = None
         self.posted: list[dict] = []
         self.server = Server(self.app)
 
@@ -155,12 +167,20 @@ class FakeMergeGitHub:
     def check_posts(self) -> list[dict]:
         return [r for r in self.posted if r["name"] == "Merge check"]
 
+    def second_pull(self, number: int = NUMBER + 2, sha: str = "c3" * 20) -> dict:
+        self.second = json.loads(json.dumps(self.pull)) | {"number": number}
+        self.second["head"] = {"ref": "fix/second", "sha": sha, "repo": {"full_name": REPO}}
+        return self.second
+
+    def heads(self) -> set[str]:
+        return {self.pull["head"]["sha"], *([self.second["head"]["sha"]] if self.second else [])}
+
     def files_at(self, ref: str) -> dict[str, str]:
         if ref in ("main", "refs/heads/main"):
             return self.main
         if ref == BASE:
             return self.base
-        if ref == self.pull["head"]["sha"]:
+        if ref in self.heads():
             return self.head
         return {}
 
@@ -186,7 +206,6 @@ class FakeMergeGitHub:
         if not p.startswith(prefix):
             return 404, {"message": "Not Found"}, None
         rest = p[len(prefix) :]
-        sha = self.pull["head"]["sha"]
         first = page == 1
         if method == "POST" and rest == "/check-runs":
             body = json.loads(raw)
@@ -202,21 +221,19 @@ class FakeMergeGitHub:
         if method != "GET":
             return 404, {"message": "Not Found"}, None
         if rest == "/pulls":
-            return 200, ([self.pull, *self.others] if first else []), None
-        if rest == f"/pulls/{NUMBER}/files":
-            return 200, (self.files if first else []), None
-        if rest == f"/pulls/{NUMBER}/commits":
-            return 200, (self.commits if first else []), None
-        if rest == f"/issues/{NUMBER}/comments":
-            return 200, (self.comments if first else []), None
-        if rest == f"/issues/{NUMBER}/events":
-            return 200, (self.events if first else []), None
+            pulls = [self.pull, *([self.second] if self.second else []), *self.others]
+            return 200, (pulls if first else []), None
+        numbers = "|".join(str(p["number"]) for p in (self.pull, self.second) if p)
+        m = re.fullmatch(rf"/(?:pulls|issues)/({numbers})/(files|commits|comments|events)", rest)
+        if m:
+            data = {"files": self.files, "commits": self.commits, "comments": self.comments, "events": self.events}
+            return 200, (json.loads(json.dumps(data[m.group(2)])) if first else []), None
         if rest == "/activity":
             return 200, (self.activity if first else []), None
         m = re.fullmatch(r"/commits/([0-9a-f]{40})/check-runs", rest)
         if m:
-            runs = [*self.checks, *self.posted] if m.group(1) == sha else []
-            runs = [r for r in runs if r.get("head_sha", sha) == m.group(1)]
+            runs = [*self.checks, *self.posted] if m.group(1) in self.heads() else []
+            runs = [r for r in runs if r.get("head_sha", m.group(1)) == m.group(1)]
             return 200, {"total_count": len(runs), "check_runs": runs}, None
         m = re.fullmatch(r"/contents/(.+)", rest)
         if m:
@@ -226,10 +243,15 @@ class FakeMergeGitHub:
             return 200, text.encode(), {"content-type": "text/plain"}
         m = re.fullmatch(r"/git/trees/(.+)", rest)
         if m:
-            files = self.files_at(unquote(m.group(1)))
-            tree = [{"path": f, "type": "blob", "mode": self.modes.get(f, "100644")} for f in sorted(files)]
+            ref = unquote(m.group(1))
+            files = self.files_at(ref)
+            modes = self.modes | (self.base_modes if ref == BASE else {})
+            tree = [
+                {"path": f, "type": "blob", "mode": modes.get(f, "100644"), "sha": blob_sha(files[f])}
+                for f in sorted(files)
+            ]
             return 200, {"tree": tree, "truncated": False}, None
-        if rest == f"/compare/main...{sha}":
+        if rest.startswith("/compare/main...") and rest.removeprefix("/compare/main...") in self.heads():
             return 200, {"merge_base_commit": {"sha": BASE}}, None
         m = re.fullmatch(r"/tarball/([0-9a-f]{40})", rest)
         if m:

@@ -82,7 +82,7 @@ class MergeCheckCase:
             "AGENT_NAME": self.name,
             "MODEL_GATEWAY_URL": self.model.url,
             "MODEL_GATEWAY_KEY": mock_model.KEY,
-            "MODEL_ID": "mock-model",
+            "MODEL_ID": "agents-workflows",
             "GITHUB_TOKEN": fake_merge_github.TOKEN,
             "GITHUB_API_URL": self.github.url,
             "MERGE_CHECK_REPOSITORIES": fake_merge_github.REPO,

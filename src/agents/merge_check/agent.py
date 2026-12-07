@@ -19,7 +19,8 @@ and the diff, after the scan, and nothing else: no title, body, comment or
 commit message.
 
 Environment:
-    MODEL_GATEWAY_URL, MODEL_GATEWAY_KEY, MODEL_ID, MODEL_MAX_TOKENS   as for the Renovate reviewer
+    MODEL_GATEWAY_URL, MODEL_GATEWAY_KEY, MODEL_MAX_TOKENS   as for the Renovate reviewer
+    MODEL_ID                          unset or agents-workflows: no other name (section 4.1.4)
     MERGE_CHECK_EFFORT                the effort of the call, default high
     MERGE_CHECK_MODEL_TIMEOUT_SECONDS the time of the call, default 300
     GITHUB_TOKEN                      the token of the reviewer App; a placeholder in a sandbox
@@ -39,6 +40,8 @@ import logging
 import os
 import re
 import shutil
+import traceback
+from pathlib import Path
 
 from contract import ConfigError, InputError
 
@@ -61,6 +64,8 @@ REQUIRED = (
 )
 MAX_DIFF = 60_000
 MAX_FILES = 100
+# A line break or other control character in a path could add lines of its own to the block of the model.
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 BETTERLEAKS_CONFIG = ".betterleaks.toml"
 NO_CALL = "none"
 ERROR = "error"
@@ -80,8 +85,23 @@ def check_config() -> None:
             raise ValueError("terms")
     except (ValueError, OSError):
         raise ConfigError(f"{NAME}: PRIVACY_TERMS is not a list of terms") from None
+    if os.environ.get("MODEL_ID", "").strip() not in ("", model.DEFAULT_MODEL_ID):
+        want = model.DEFAULT_MODEL_ID
+        raise ConfigError(f"{NAME}: the model of the merge check is {want}; MODEL_ID may not name another")
     model.effort()
     model.timeout()
+
+
+def code_version() -> str:
+    """A hash of the source of this package. A new version of the rules, the prompt or the number keys
+    decides each open head again."""
+    h = hashlib.sha256()
+    for f in sorted(Path(__file__).parent.glob("*.py")):
+        h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+CODE_VERSION = code_version()
 
 
 def csv(name: str) -> set[str]:
@@ -106,10 +126,12 @@ def newest(runs: list[dict], name: str) -> dict | None:
     return max(named, key=lambda r: r.get("id") or 0) if named else None
 
 
-def fingerprint(pr: dict, comments: list[dict], others: list[dict]) -> str:
+def fingerprint(pr: dict, comments: list[dict], others: list[dict], main: list) -> str:
     """The inputs that can change the gate of a head with no push: the base, the draft state, the
-    texts of the skip rule, the comments, and the check runs of other Apps on the head."""
+    texts of the skip rule, the comments, the check runs of other Apps on the head, and the inputs
+    of the default branch and the code (Run.main_inputs)."""
     data = [
+        main,
         pr["head"]["sha"],
         (pr.get("base") or {}).get("ref"),
         bool(pr.get("draft")),
@@ -170,10 +192,31 @@ class Run:
     def main_branch(self, pr: dict) -> str:
         return pr["base"]["repo"]["default_branch"]
 
+    def main_tree(self, branch: str) -> dict[str, dict]:
+        if "tree" not in self._main:
+            self._main["tree"] = self.gh.tree_entries(branch)
+        return self._main["tree"]
+
+    def main_inputs(self, branch: str) -> list:
+        """What the gate of each head reads from the default branch, by blob: the tier file, the
+        betterleaks config and the script of each exception; and the version of this code. When one
+        of them changes, each open head is decided again. A model answer for a head still counts, as
+        the model never sees them."""
+        if "inputs" not in self._main:
+            tree = self.main_tree(branch)
+            paths = [tiers.PATH, BETTERLEAKS_CONFIG]
+            try:
+                paths += sorted({e.script for e in self.tier_file(branch).exceptions if e.script})
+            except tiers.TierError:
+                pass
+            blobs = [[p, (tree.get(p) or {}).get("sha")] for p in paths]
+            self._main["inputs"] = [CODE_VERSION, blobs]
+        return self._main["inputs"]
+
     def tier_file(self, branch: str) -> tiers.Tiers:
         if "tiers" not in self._main:
             try:
-                files = self.gh.tree(branch)
+                files = self.main_tree(branch)
                 text = self.gh.text_at(tiers.PATH, branch)
                 if text is None:
                     raise tiers.TierError(f"no {tiers.PATH} on the default branch")
@@ -199,15 +242,26 @@ class Run:
         runs = self.gh.check_runs(sha)
         mine = [r for r in runs if (r.get("app") or {}).get("id") == self.app_id]
         others = [r for r in runs if r not in mine]
-        fp = fingerprint(pr, comments, others)
+        fp = fingerprint(pr, comments, others, self.main_inputs(self.main_branch(pr)))
         last = newest(mine, GATE)
         if last and last.get("external_id") == f"fp:{fp}":
             return out | {"result": "unchanged", "gate": last.get("conclusion")}
         last_check = newest(mine, CHECK)
         try:
             result, check = self.decide(pr, comments, others, last_check)
-        except (GitHubError, tiers.TierError, ValueError) as e:
+        except tiers.TierError as e:
             result, check = Gate(ACTION, f"rule 3: the merge check could not read the pull request ({e})"), None
+        except GitHubError as e:
+            # Most often a passing fault of GitHub: the next run decides again.
+            why = f"rule 3: the merge check could not read the pull request ({e})"
+            result, check = Gate(ACTION, why, retry=True), None
+        except Exception as e:  # noqa: BLE001  (section 6: each failure sends the head to the owner)
+            # A fault of the code or an input it did not expect. The head goes to the owner, the
+            # run goes on with the next head, and ends as failed (invoke) so the alert fires.
+            out["error"] = error_name(e)
+            log.warning("%s#%s %s: %s", self.gh.repo, number, sha[:7], out["error"])
+            why = f"rule 3: an error in the merge check ({out['error']}); the next run tries again"
+            result, check = Gate(ACTION, why, retry=True), None
         if check is None and last_check is None:
             check = self.check_body(sha, "neutral", f"no call: {result.reason}", NO_CALL)
         if check is not None:
@@ -273,13 +327,17 @@ class Run:
         # Rule 3: read the files, the diff and the tier file.
         branch = self.main_branch(pr)
         files = self.gh.files(number)
-        if len(files) > MAX_FILES or pr.get("changed_files", 0) > len(files):
-            return Gate(ACTION, f"rule 3: more than {MAX_FILES} files, or more than the API lists", retry=retry), None
+        if len(files) > MAX_FILES:
+            return Gate(ACTION, f"rule 3: more than {MAX_FILES} files", retry=retry), None
+        if any(not isinstance(n, str) or CONTROL.search(n) for f in files for n in tiers.names(f)):
+            return Gate(ACTION, "rule 3: a changed path has a line break or another control character"), None
         rules = self.tier_file(branch)
         base = self.gh.merge_base(branch, sha)
-        modes = self.gh.tree(sha) if "link_or_submodule" in rules.rules else {}
+        links = "link_or_submodule" in rules.rules
+        modes, base_modes = (self.gh.tree(sha), self.gh.tree(base)) if links else ({}, {})
         for f in files:
             f["mode"] = modes.get(f["filename"], "")
+            f["base_mode"] = base_modes.get(f.get("previous_filename") or f["filename"], "")
             f["head"] = None if f.get("status") == "removed" else self.gh.text_at(f["filename"], sha)
             old = f.get("previous_filename") or f["filename"]
             f["base"] = None if f.get("status") == "added" else self.gh.text_at(old, base)
@@ -383,7 +441,7 @@ class Run:
             why = f"rule 7: the model call failed ({type(e).__name__})"
             return Gate(ACTION, why), self.check_body(sha, "neutral", why, ERROR)
         try:
-            flags, reason = gate.parse_answer(reply)
+            flags, reason = gate.parse_answer(reply, pr_id)
         except ValueError as e:
             why = f"rule 7: the model answer is not valid: {e}"
             return Gate(ACTION, why), self.check_body(sha, "neutral", why, ERROR)
@@ -403,13 +461,28 @@ def line(h: dict) -> str:
     return text + (f": {h['reason']}" if h.get("reason") else "")
 
 
+def error_name(e: BaseException) -> str:
+    """The type of an error and the line of this package that raised it; no text of the error,
+    as that can hold text of the pull request."""
+    here = [f for f in traceback.extract_tb(e.__traceback__) if Path(f.filename).parent == Path(__file__).parent]
+    where = f" at {Path(here[-1].filename).name}:{here[-1].lineno}" if here else ""
+    return f"{type(e).__name__}{where}"
+
+
 def run_repo(repo: str, ask=None) -> list[dict]:
     gh = Repo(os.environ.get("GITHUB_API_URL", "https://api.github.com"), os.environ["GITHUB_TOKEN"], repo)
     run = Run(gh, ask)
     try:
         heads = []
         for pr in run.pulls():
-            h = run.handle(pr)
+            try:
+                h = run.handle(pr)
+            except GitHubError:
+                raise
+            except Exception as e:  # noqa: BLE001  (one head must not stop the others)
+                sha = str((pr.get("head") or {}).get("sha") or "")
+                h = {"repo": repo, "pr": pr.get("number"), "head_sha": sha, "result": "error", "error": error_name(e)}
+                h["reason"] = h["error"]
             log.info("%s", line(h))
             heads.append(h)
         return heads
@@ -428,6 +501,11 @@ async def invoke(payload: dict) -> dict:
             heads += await asyncio.to_thread(run_repo, repo)
         except GitHubError as e:
             errors.append(f"{repo}: {e}")
+        except Exception as e:  # noqa: BLE001  (one repository must not stop the others)
+            errors.append(f"{repo}: {error_name(e)}")
+    failed = [f"{h['repo']}#{h['pr']} ({h['error']})" for h in heads if h.get("error")]
+    if failed:
+        errors.append(f"{len(failed)} head(s) had an error: " + ", ".join(failed))
     if errors:
         raise RuntimeError("the merge check could not finish: " + "; ".join(errors))
     return {"status": "done", "lines": [line(h) for h in heads], "heads": heads}

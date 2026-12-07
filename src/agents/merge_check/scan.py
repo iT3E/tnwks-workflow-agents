@@ -76,6 +76,11 @@ def has_term(text: str, terms: list[re.Pattern]) -> bool:
     return any(p.search(text) for p in terms)
 
 
+def child_env(home: str) -> dict[str, str]:
+    """The environment of a child process: no PRIVACY_TERMS, token or key of the run."""
+    return {"PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": home}
+
+
 def has_secret(text: str, config: str, binary: str = "") -> bool:
     """True when betterleaks finds a secret in the text. ScanError when it can not run."""
     if not config.strip():
@@ -92,6 +97,7 @@ def has_secret(text: str, config: str, binary: str = "") -> bool:
                 timeout=SECONDS,
                 check=False,
                 cwd=tmp,
+                env=child_env(tmp),
             )
         except (OSError, subprocess.TimeoutExpired):
             raise ScanError("betterleaks did not run") from None

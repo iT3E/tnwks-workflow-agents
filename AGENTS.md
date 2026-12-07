@@ -19,10 +19,13 @@ The design is effort 0003 of tnwks-coe (the agent platform).
 
 Rules that hold for each change:
 
-- **An agent never decides.** A workflow agent reads and answers. No tool
-  merges, approves, pushes or changes a label. A write that a run needs (the
-  review comment) is code of the agent, not a tool of the model, and the
-  provider of the agent allows that one path.
+- **A model never decides.** A workflow agent reads and answers. The model
+  has no tool: no tool merges, approves, pushes or changes a label. A write
+  that a run needs (the review comment, the check runs of the merge check) is
+  code of the agent, not a tool of the model, and the provider of the agent
+  allows that one path. The merge check posts the `Merge gate` run that the
+  write guard merges on: its code decides it by fixed rules, and the answer
+  of the model is one input of those rules, never the result.
 - **The prompt and the tools are code in a public image.** No household
   name, hostname, address, account name, private repository detail or
   secret in the code, the prompt, the tests or the examples. Tests use the
