@@ -29,6 +29,6 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
-    uses: iT3E/github-workflows/.github/workflows/privacy-text.yaml@041dcc5335d4a7295b590424b825486907372e0e # v1.11.5
+    uses: iT3E/github-workflows/.github/workflows/privacy-text.yaml@08936ffb4e988939f9a7e60bad39c69388fc6b27 # v1.13.0
     secrets:
       PRIVACY_TERMS: ${{ secrets.PRIVACY_TERMS }}
