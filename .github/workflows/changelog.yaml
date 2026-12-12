@@ -20,4 +20,4 @@ jobs:
     name: changelog
     permissions:
       contents: read
-    uses: iT3E/github-workflows/.github/workflows/changelog.yaml@f748be86464e94af6621f4346728d47624c91d3f # v1.13.2
+    uses: iT3E/github-workflows/.github/workflows/changelog.yaml@ec8218c76dde00d55ebdab170fe6b407f1b0f828 # v1.13.3
