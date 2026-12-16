@@ -17,7 +17,7 @@ the same, so the alerts and the runbook that read them still hold. Each run:
   6. when MERGE_CHECK_GITHUB_APP_ID is set, does steps 4 and 5 for the
      reviewer App of the merge check and the provider github-merge-check.
      Its permission list may hold no more than checks:write and
-     contents, pull_requests and metadata read. With no App ID it logs
+     actions, contents, pull_requests and metadata read. With no App ID it logs
      "provider github-merge-check: not configured" and goes on.
 
 A failure that a new token can't fix (the gateway, a profile, the model

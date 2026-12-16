@@ -25,6 +25,8 @@ COMMENT_MARKER = "MARKER-MERGE-COMMENT-7732"
 PATH = "kubernetes/apps/example/app/helmrelease.yaml"
 PATCH = "@@ -10 +10 @@\n-      version: 1.4.0\n+      version: 1.5.0"
 TIERS = """\
+build_success_workflow = ".github/workflows/build.yaml"
+
 [hard]
 paths = [
   ".github/",
@@ -60,7 +62,10 @@ AGENT_CONFIG = json.dumps(
     },
     indent=2,
 )
+WORKFLOW = ".github/workflows/build.yaml"
+RUN_ID = 7001
 MAIN_FILES = {
+    WORKFLOW: "name: build\n",
     ".github/merge-tiers.toml": TIERS,
     ".betterleaks.toml": BETTERLEAKS_CONFIG,
     "AGENTS.md": "# Rules\n",
@@ -74,6 +79,28 @@ MAIN_FILES = {
 
 ACTIONS_APP = {"id": 15368, "slug": "github-actions"}
 SUITE = 31
+
+
+def workflow_run(**extra) -> dict:
+    """A run of the workflow of Build Success. A key that starts with _ only steers the listing:
+    _file (the file name it is listed under) and _sha (the head_sha it is listed for)."""
+    run = {
+        "id": RUN_ID,
+        "path": WORKFLOW,
+        "head_sha": HEAD,
+        "head_branch": "fix/example-chart",
+        "event": "pull_request",
+        "status": "completed",
+        "conclusion": "success",
+        "repository": {"full_name": REPO},
+        "head_repository": {"full_name": REPO},
+    }
+    return run | extra
+
+
+def job(check_run_id: int = 1, run_id: int = RUN_ID) -> dict:
+    url = f"https://api.github.example/repos/{REPO}/check-runs/{check_run_id}"
+    return {"id": check_run_id, "run_id": run_id, "name": "Build Success", "check_run_url": url}
 
 
 def blob_sha(text: str) -> str:
@@ -135,6 +162,9 @@ class FakeMergeGitHub:
         ]
         # The check suites by id: the suite of the Build Success run of the head.
         self.suites = {SUITE: {"id": SUITE, "head_sha": HEAD, "head_branch": "fix/example-chart", "app": ACTIONS_APP}}
+        # The runs of GitHub Actions, and the jobs of each run by its id.
+        self.workflow_runs = [workflow_run()]
+        self.jobs = {RUN_ID: [job()]}
         # A GET of a path in broken answers 502, a passing fault of GitHub.
         self.broken: set[str] = set()
         # The files of the default branch at each commit that main_sha() named. on_pin runs once,
@@ -283,6 +313,21 @@ class FakeMergeGitHub:
                 hook, self.on_pin = self.on_pin, None
                 hook()
             return 200, sha.encode(), {"content-type": "application/vnd.github.sha"}
+        m = re.fullmatch(r"/actions/workflows/([^/]+)/runs", rest)
+        if m:
+            name, want = unquote(m.group(1)), q.get("head_sha", [""])[0]
+            runs = []
+            for r in self.workflow_runs:
+                listed = r.get("_file", str(r.get("path", "")).split("@", 1)[0].rsplit("/", 1)[-1])
+                if listed == name and r.get("_sha", r.get("head_sha")) == want:
+                    runs.append({k: v for k, v in r.items() if not k.startswith("_")})
+            return 200, {"total_count": len(runs), "workflow_runs": runs}, None
+        m = re.fullmatch(r"/actions/runs/([0-9]+)/jobs", rest)
+        if m:
+            jobs = self.jobs.get(int(m.group(1)))
+            if jobs is None:
+                return 404, {"message": "Not Found"}, None
+            return 200, {"total_count": len(jobs), "jobs": jobs}, None
         m = re.fullmatch(r"/check-suites/([0-9]+)", rest)
         if m:
             suite = self.suites.get(int(m.group(1)))

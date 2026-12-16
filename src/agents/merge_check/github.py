@@ -16,6 +16,8 @@ provider github-merge-check allows:
     GET  /repos/{owner}/{repo}/commits/{sha}/check-runs?filter=latest
     GET  /repos/{owner}/{repo}/commits/{branch}   (Accept: application/vnd.github.sha, the commit SHA only)
     GET  /repos/{owner}/{repo}/check-suites/{id}
+    GET  /repos/{owner}/{repo}/actions/workflows/{file}/runs?head_sha={sha}   (Actions read)
+    GET  /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest       (Actions read)
     GET  /repos/{owner}/{repo}/contents/{path}?ref={sha}
     GET  /repos/{owner}/{repo}/git/trees/{sha}?recursive=1
     GET  /repos/{owner}/{repo}/compare/{base}...{head}
@@ -121,6 +123,29 @@ class Repo:
         if not isinstance(data, dict):
             raise GitHubError("GET check-suites: not an object")
         return data
+
+    def workflow_runs(self, workflow: str, sha: str) -> list[dict]:
+        """The runs of a workflow file (by its file name) for a head SHA."""
+        name = workflow.rsplit("/", 1)[-1]
+        data = self._get(
+            f"/actions/workflows/{quote(name, safe='')}/runs", params={"head_sha": sha, "per_page": 100}
+        ).json()
+        runs = data.get("workflow_runs") if isinstance(data, dict) else None
+        if not isinstance(runs, list):
+            raise GitHubError("GET workflow runs: no list")
+        if data.get("total_count", 0) > len(runs):
+            raise GitHubError("GET workflow runs: more than one page")
+        return runs
+
+    def run_jobs(self, run_id: int) -> list[dict]:
+        """The jobs of the latest attempt of a workflow run."""
+        data = self._get(f"/actions/runs/{int(run_id)}/jobs", params={"filter": "latest", "per_page": 100}).json()
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        if not isinstance(jobs, list):
+            raise GitHubError("GET jobs: no list")
+        if data.get("total_count", 0) > len(jobs):
+            raise GitHubError("GET jobs: more than one page")
+        return jobs
 
     def text_at(self, path: str, ref: str) -> str | None:
         """The text of a file at a commit, or None when it is not there or is not UTF-8 text."""

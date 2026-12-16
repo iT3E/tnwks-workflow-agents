@@ -585,6 +585,121 @@ class ClassList(Base):
         self.assertEqual(ask.texts, [])
         self.assertEqual(self.last_gate()["external_id"], "fp:retry")
 
+    def held(self, words: str):
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], "action_required", head)
+        self.assertIn(f"the Build Success run {words}", head["reason"])
+        self.assertEqual(ask.texts, [])
+
+    def test_the_build_success_job_of_the_ci_run_passes_and_is_checked_by_id(self):
+        self.removed()
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "success", head)
+        paths = [r["path"] for r in self.gh.requests]
+        runs = f"/repos/{fm.REPO}/actions/workflows/build.yaml/runs?head_sha={fm.HEAD}"
+        self.assertTrue(any(p.startswith(runs) for p in paths), paths)
+        jobs = f"/repos/{fm.REPO}/actions/runs/{fm.RUN_ID}/jobs?filter=latest"
+        self.assertTrue(any(p.startswith(jobs) for p in paths), paths)
+        self.gh.posted.clear()
+        self.gh.workflow_runs = [fm.workflow_run(path=f"{fm.WORKFLOW}@refs/heads/fix/example-chart", event="push")]
+        self.assertEqual(self.run_once()[0]["gate"], "success")
+
+    def test_a_forged_build_success_of_another_workflow_fails_the_proof(self):
+        # Another workflow posted it with the token of GitHub Actions: the same SHA, suite and App.
+        self.removed()
+        self.gh.checks.append(self.gh.checks[0] | {"id": 2})
+        self.held(f"is not a job of a run of {fm.WORKFLOW} for the head")
+        # Only the newest counts: a forged run older than the job of the CI run is not listed.
+        self.gh.posted.clear()
+        self.gh.checks = [self.gh.checks[0] | {"id": 0}, self.gh.checks[0]]
+        self.assertEqual(self.run_once()[0]["gate"], "success")
+
+    def test_a_job_of_a_run_of_another_workflow_file_fails_the_proof(self):
+        self.removed()
+        for path in (".github/workflows/other.yaml", ".github/workflows/sub/build.yaml"):
+            with self.subTest(path):
+                self.gh.posted.clear()
+                self.gh.workflow_runs = [fm.workflow_run(path=path, _file="build.yaml")]
+                self.held("is a job of a workflow run of another workflow file")
+
+    def test_a_run_of_another_branch_or_commit_fails_the_proof(self):
+        self.removed()
+        cases = {
+            "of another branch than the head branch": {"head_branch": "main"},
+            "of another commit": {"head_sha": "d4" * 20, "_sha": fm.HEAD},
+        }
+        for words, change in cases.items():
+            with self.subTest(words):
+                self.gh.posted.clear()
+                self.gh.workflow_runs = [fm.workflow_run(**change)]
+                self.held(f"is a job of a workflow run {words}")
+
+    def test_a_run_of_a_fork_fails_the_proof(self):
+        self.removed()
+        for key in ("head_repository", "repository"):
+            with self.subTest(key):
+                self.gh.posted.clear()
+                self.gh.workflow_runs = [fm.workflow_run(**{key: {"full_name": "other-org/example-gitops"}})]
+                self.held("is a job of a workflow run of a fork or another repository")
+
+    def test_a_run_of_another_event_fails_the_proof(self):
+        self.removed()
+        for event in ("pull_request_target", "workflow_dispatch", "workflow_run", None):
+            with self.subTest(event):
+                self.gh.posted.clear()
+                self.gh.workflow_runs = [fm.workflow_run(event=event)]
+                self.held("is a job of a workflow run of an event other than pull_request or push")
+
+    def test_a_run_that_did_not_succeed_fails_the_proof(self):
+        self.removed()
+        changes = (
+            {"conclusion": "failure"},
+            {"conclusion": "cancelled"},
+            {"status": "in_progress", "conclusion": None},
+        )
+        for change in changes:
+            with self.subTest(change):
+                self.gh.posted.clear()
+                self.gh.workflow_runs = [fm.workflow_run(**change)]
+                self.held("is a job of a workflow run that did not succeed")
+
+    def test_a_job_of_another_run_id_does_not_count(self):
+        self.removed()
+        self.gh.jobs = {fm.RUN_ID: [fm.job(run_id=fm.RUN_ID + 1)]}
+        self.held(f"is not a job of a run of {fm.WORKFLOW} for the head")
+
+    def test_an_error_of_the_actions_api_goes_to_the_owner_with_retry(self):
+        self.removed()
+        for path in ("/actions/workflows/build.yaml/runs", f"/actions/runs/{fm.RUN_ID}/jobs"):
+            with self.subTest(path):
+                self.gh.posted.clear()
+                self.gh.broken = {path}
+                head, ask = self.run_once()
+                self.assertEqual(head["gate"], "action_required")
+                self.assertIn("rule 3", head["reason"])
+                self.assertEqual(ask.texts, [])
+                self.assertEqual(self.last_gate()["external_id"], "fp:retry")
+
+    def test_a_missing_or_bad_build_success_workflow_fails_the_proof(self):
+        self.removed()
+        line = 'build_success_workflow = ".github/workflows/build.yaml"\n'
+        not_file = "build_success_workflow is not a file of .github/workflows/"
+        not_main = "build_success_workflow is not on the default branch"
+        cases = {
+            "": "the tier file names no build_success_workflow",
+            'build_success_workflow = ""\n': "the tier file names no build_success_workflow",
+            "build_success_workflow = 5\n": "the tier file names no build_success_workflow",
+            'build_success_workflow = "build.yaml"\n': not_file,
+            'build_success_workflow = ".github/build.yaml"\n': not_file,
+            'build_success_workflow = ".github/workflows/sub/build.yaml"\n': not_file,
+            'build_success_workflow = ".github/workflows/gone.yaml"\n': not_main,
+        }
+        for value, words in cases.items():
+            with self.subTest(value):
+                self.gh.posted.clear()
+                self.gh.main = self.gh.main | {tiers.PATH: fm.TIERS.replace(line, value)}
+                self.held(f"can not be checked: {words}")
+
     def test_a_tarball_that_does_not_read_fails_the_proof_and_not_the_run(self):
         self.removed()
         self.gh.tarball = lambda files: b"not a tarball"
@@ -1062,6 +1177,20 @@ class MainRecord(Base):
 
 
 class Units(unittest.TestCase):
+    def test_proof_3_checks_the_newest_build_success_of_the_list(self):
+        # GitHub lists only the newest run of a name (filter=latest); the code takes the newest as well.
+        green = {"name": "Build Success", "status": "completed", "conclusion": "success", "app": fm.ACTIONS_APP}
+        seen = []
+
+        def origin(run):
+            seen.append(run["id"])
+            return "is not a job of the CI run"
+
+        text = "rules: []\n# BEGIN classlist.py: made\n# {}\n# END classlist.py\n"
+        proof = proofs.classlist(text, text, [green | {"id": 2}, green | {"id": 1}], origin=origin)
+        self.assertEqual((proof.status, seen), (proofs.FAIL, [2]))
+        self.assertIn("is not a job of the CI run", proof.reason)
+
     def test_path_patterns(self):
         self.assertTrue(tiers.matches(".github/", ".github/workflows/x.yaml"))
         self.assertFalse(tiers.matches(".github/", ".github"))

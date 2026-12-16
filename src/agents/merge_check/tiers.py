@@ -65,6 +65,9 @@ class Tiers:
     blocks: list[Block] = field(default_factory=list)
     rules: list[str] = field(default_factory=list)
     exceptions: list[Exemption] = field(default_factory=list)
+    # The workflow file of the CI run whose job Build Success proof 3 counts, as the tier file has it.
+    # Proof 3 checks it (agent.Run.build_origin): a missing or bad value fails the proof.
+    build_workflow: object = None
 
 
 def pattern_regex(pattern: str) -> re.Pattern:
@@ -99,8 +102,9 @@ def parse(text: str, main_paths: set[str], main_text=None) -> Tiers:
         data = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, UnicodeError) as e:
         raise TierError(f"{PATH} is not TOML: {e}") from None
-    if set(data) - {"hard", "exceptions"}:
-        raise TierError(f"{PATH}: unknown tables {sorted(set(data) - {'hard', 'exceptions'})}")
+    known = {"hard", "exceptions", "build_success_workflow"}
+    if set(data) - known:
+        raise TierError(f"{PATH}: unknown tables {sorted(set(data) - known)}")
     hard = data.get("hard")
     if not isinstance(hard, dict) or set(hard) - {"paths", "blocks", "content"}:
         raise TierError(f"{PATH}: [hard] must hold paths, blocks and content only")
@@ -140,6 +144,7 @@ def parse(text: str, main_paths: set[str], main_text=None) -> Tiers:
         if script and script not in main_paths:
             raise TierError(f"{PATH}: the script {script!r} is not on the default branch")
         tiers.exceptions.append(Exemption(e["path"], e["proof"], script))
+    tiers.build_workflow = data.get("build_success_workflow")
     return tiers
 
 

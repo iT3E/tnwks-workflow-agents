@@ -2,7 +2,8 @@
 # calls of src/agents/merge_check/github.py and no other, on one repository.
 # The providers command imports it, and makes the provider github-merge-check
 # with a token of the reviewer App when MERGE_CHECK_GITHUB_APP_ID is set. The
-# token can write check runs and read pull requests, contents and metadata:
+# token can write check runs and read pull requests, contents, metadata and
+# the runs and jobs of GitHub Actions (proof 3 of the class lists):
 # no right to merge, push, approve, comment or change a label.
 #
 # The tarball of a commit (the proof of the class lists) answers with a
@@ -35,6 +36,8 @@ endpoints:
       - allow: { method: GET, path: "/repos/example-org/example-gitops/issues/*/events" }
       - allow: { method: GET, path: "/repos/example-org/example-gitops/commits/*/check-runs" }
       - allow: { method: GET, path: "/repos/example-org/example-gitops/check-suites/*" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/actions/workflows/*/runs" }
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/actions/runs/*/jobs" }
       - allow: { method: GET, path: "/repos/example-org/example-gitops/commits/*" }
       - allow: { method: GET, path: "/repos/example-org/example-gitops/contents/**" }
       - allow: { method: GET, path: "/repos/example-org/example-gitops/git/trees/*" }

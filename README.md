@@ -311,8 +311,10 @@ For the merge check, a second App, when `MERGE_CHECK_GITHUB_APP_ID` is set:
 `MERGE_CHECK_GITHUB_APP_PERMISSIONS`. The run then makes or updates the
 provider `github-merge-check` with a token of that App, after the same drift
 check (its lines end with `provider=github-merge-check`). Its list may hold
-no more than `checks:write`, `contents:read`, `pull_requests:read` and
-`metadata:read`: more fails the step `github-token` with the name
+no more than `checks:write`, `actions:read`, `contents:read`,
+`pull_requests:read` and `metadata:read` (Actions read is for proof 3 of the
+class lists: the runs and jobs of the CI run of a head). More, such as
+`actions:write`, fails the step `github-token` with the name
 `github-merge-check`. With no App ID the run logs `provider
 github-merge-check: not configured` and goes on.
 
@@ -394,16 +396,41 @@ proof = "classlist"
 script = "kubernetes/apps/flux-system/admission/classlist.py"
 ```
 
-The The
+The top-level key `build_success_workflow` names the workflow file of the CI
+run whose job `Build Success` proof 3 counts: a file directly under
+`.github/workflows/` on the default branch. As a top-level key it comes
+before the first table:
+
+```toml
+build_success_workflow = ".github/workflows/build.yaml"
+
+[hard]
+paths = [".github/"]
+```
+
+With no such key, or a value that is not a file of `.github/workflows/` on
+the default branch, proof 3 fails, so each change of the class lists goes to
+the owner.
+
+The
 proof `classlist` runs the generator of the default branch over the tree of
 the head and of the merge base, as data, in a child process with no
 variable of the run but `PATH`, `LANG` and `HOME`. It counts only the newest
 `Build Success` run of the GitHub Actions App on the head; a run of that
 name by another App fails the proof. The check suite of that run must be of
-GitHub Actions, for the head SHA and the head branch of the pull request; a
-run with no check suite, or in a suite of another App, commit or branch,
-fails the proof. The workflow file of the run is not checked, as that read
-needs the Actions permission, which the App does not have. A head that adds a
+GitHub Actions, for the head SHA and the head branch of the pull request. The
+run must also be a job, by id, of a run of the workflow file
+`build_success_workflow`: the code lists the runs of that file for the head
+SHA (`GET actions/workflows/<file>/runs?head_sha=<sha>`), then the jobs of each
+(`GET actions/runs/<id>/jobs?filter=latest`). That workflow run must run the
+file (its `path`, without a `@<ref>` suffix), be for the head SHA and the head
+branch, run in this repository (not a fork), have the event `pull_request` or
+`push`, and have ended in success. A run with no check suite, in a suite of
+another App, commit or branch, or that is not a job of such a workflow run,
+fails the proof: another workflow can post a run named `Build Success` with
+the token of GitHub Actions, in the same check suite. An error of the Actions
+API sends the head to the owner (rule 3), and the next run tries again. A
+head that adds a
 Flux Kustomization stays with the owner.
 
 The model call is one request with no tools: the prompt of

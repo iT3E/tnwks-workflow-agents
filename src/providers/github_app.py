@@ -76,13 +76,14 @@ class App:
 # The App of the Renovate reviewer: GITHUB_APP_*, GITHUB_REPOSITORY.
 REVIEWER = App("github-reviewer", "", "/github-app/private-key.pem")
 # The reviewer App of the merge check: MERGE_CHECK_GITHUB_APP_*, MERGE_CHECK_GITHUB_REPOSITORY. Its
-# token may write check runs and read the rest, and never more (design 0011, section 4.1).
+# token may write check runs and read the rest, and never more (design 0011, section 4.1). Actions read
+# is for proof 3 of the class lists: the jobs of the CI run (owner decision of 2026-12-16).
 MERGE_CHECK = App(
     "github-merge-check",
     "MERGE_CHECK_",
     "/github-app-merge-check/private-key.pem",
     many=True,
-    most={"checks": "write", "pull_requests": "read", "contents": "read", "metadata": "read"},
+    most={"checks": "write", "actions": "read", "pull_requests": "read", "contents": "read", "metadata": "read"},
 )
 
 

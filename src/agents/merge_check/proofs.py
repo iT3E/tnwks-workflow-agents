@@ -9,7 +9,8 @@ classlist: the made class lists of the Flux admission policy.
   2. "classlist.py check" of the default branch passes on the tree of the head.
   3. The newest Build Success run of the GitHub Actions App is green on the head, no other
      App posted a run of that name, and its check suite is of GitHub Actions, for the head SHA
-     and the head branch (origin, from the caller).
+     and the head branch, and it is a job of a successful run of the workflow file of the tier
+     file for the head (origin, from the caller).
   4. Each name that leaves a made list is gone from the Flux tree of the head, and the head
      names no Flux Kustomization that the base does not.
 The tree of a commit is the folder kubernetes/ of its tarball (tree_of); the

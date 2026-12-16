@@ -23,7 +23,7 @@ from support import EXAMPLES, HERE, Process, Server, base_env, fake_github, fake
 FAKE_CLI = os.path.join(HERE, "fake_openshell.py")
 MODEL_KEY = "test-model-gateway-key-not-a-secret"
 PROFILES = ("workflow-github-reviewer", "workflow-merge-check", "workflow-model-gateway")
-MERGE_CHECK_PERMISSIONS = {"checks": "write", "contents": "read", "pull_requests": "read"}
+MERGE_CHECK_PERMISSIONS = {"checks": "write", "actions": "read", "contents": "read", "pull_requests": "read"}
 
 
 def sha(text: str) -> str:
@@ -339,12 +339,12 @@ class Providers(unittest.TestCase):
     def merge_check_env(self, **extra) -> dict:
         # One fake App serves both providers here: it may write check runs and pull requests.
         for granted in (self.github.app_permissions, self.github.installation_permissions):
-            granted.update(checks="write", pull_requests="write")
+            granted.update(checks="write", pull_requests="write", actions="read")
         return {
             "MERGE_CHECK_GITHUB_APP_ID": fake_github_app.APP_ID,
             "MERGE_CHECK_GITHUB_APP_KEY_FILE": self.env["GITHUB_APP_KEY_FILE"],
             "MERGE_CHECK_GITHUB_REPOSITORY": fake_github.REPO,
-            "MERGE_CHECK_GITHUB_APP_PERMISSIONS": "checks:write,contents:read,pull_requests:read",
+            "MERGE_CHECK_GITHUB_APP_PERMISSIONS": "checks:write,actions:read,contents:read,pull_requests:read",
         } | extra
 
     def test_with_no_app_of_the_merge_check_its_provider_is_not_configured(self):
@@ -375,7 +375,14 @@ class Providers(unittest.TestCase):
         self.assertIn("provider github-merge-check: updated", out.splitlines())
 
     def test_the_merge_check_app_may_not_ask_for_more_than_its_list(self):
-        for wanted in ("checks:write,contents:write", "checks:write,pull_requests:write", "issues:write"):
+        too_much = (
+            "checks:write,contents:write",
+            "checks:write,pull_requests:write",
+            "issues:write",
+            "actions:write",
+            "checks:write,actions:write",
+        )
+        for wanted in too_much:
             with self.subTest(wanted):
                 minted = len(self.github.minted)
                 code, out, err = self.run_providers(**self.merge_check_env(MERGE_CHECK_GITHUB_APP_PERMISSIONS=wanted))

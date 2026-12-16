@@ -73,6 +73,10 @@ KEPT = re.compile(r"fp:(?:retry|[0-9a-f]{40}):flags:([01]{5}|error):([0-9a-f]{16
 ANSWER_ID = re.compile(r"flags:([01]{5}|error|none):([0-9a-f]{16})")
 # The format of the record of the main inputs in the output.text of each Merge gate run.
 RECORD_FORMAT = "merge-check/main-inputs/v1"
+# The value of build_success_workflow in the tier file: a workflow file directly under .github/workflows/.
+WORKFLOW_PATH = re.compile(r"\.github/workflows/[A-Za-z0-9._-]+\.ya?ml")
+# The most runs of the workflow of Build Success for one head that proof 3 reads the jobs of.
+MAX_BUILD_RUNS = 20
 # A line break or other control character in a path could add lines of its own to the block of the model.
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 BETTERLEAKS_CONFIG = ".betterleaks.toml"
@@ -488,14 +492,27 @@ class Run:
         result.retry = result.retry or retry
         return result, check
 
-    def build_origin(self, sha: str, ref: str):
+    def build_origin(self, sha: str, ref: str, branch: str):
         """Why the Build Success run that proof 3 counts may not be the CI run of this head, or None.
-        Its check suite must be of GitHub Actions, for this head SHA and the head branch. The
-        workflow file of the run is not checked: that read needs the Actions permission."""
+        Its check suite must be of GitHub Actions, for this head SHA and the head branch. And it must be
+        a job, by id, of a run of the workflow file build_success_workflow of the tier file: for this
+        head SHA and head branch, in this repository, of a pull_request or push event, ended in success.
+        Another workflow can post a run of that name with the token of GitHub Actions, in the same
+        check suite; it is no job of such a run. An error of the API is rule 3 (handle)."""
 
         def why(run: dict) -> str | None:
             if run.get("head_sha") != sha:
                 return "is not for the head"
+            workflow = self.tier_file(branch).build_workflow
+            if not isinstance(workflow, str) or not workflow:
+                return "can not be checked: the tier file names no build_success_workflow"
+            if not WORKFLOW_PATH.fullmatch(workflow):
+                return "can not be checked: build_success_workflow is not a file of .github/workflows/"
+            if workflow not in self.main_tree(branch):
+                return "can not be checked: build_success_workflow is not on the default branch"
+            run_id = run.get("id")
+            if not isinstance(run_id, int) or isinstance(run_id, bool):
+                return "has no id"
             suite_id = (run.get("check_suite") or {}).get("id")
             if not isinstance(suite_id, int) or isinstance(suite_id, bool):
                 return "names no check suite"
@@ -506,9 +523,38 @@ class Run:
                 return "is in a check suite of another commit"
             if not ref or suite.get("head_branch") != ref:
                 return "is in a check suite of another branch than the head branch"
-            return None
+            runs = self.gh.workflow_runs(workflow, sha)
+            if len(runs) > MAX_BUILD_RUNS:
+                return f"can not be checked: more than {MAX_BUILD_RUNS} runs of {workflow} for the head"
+            for w in runs:
+                wid = w.get("id")
+                if not isinstance(wid, int) or isinstance(wid, bool):
+                    continue
+                if not any(is_job(j, run_id, wid) for j in self.gh.run_jobs(wid)):
+                    continue
+                problem = self.run_problem(w, workflow, sha, ref)
+                return f"is a job of a workflow run {problem}" if problem else None
+            return f"is not a job of a run of {workflow} for the head"
 
         return why
+
+    def run_problem(self, w: dict, workflow: str, sha: str, ref: str) -> str | None:
+        """Why a workflow run is not the CI run of the head, or None."""
+        if str(w.get("path") or "").split("@", 1)[0] != workflow:
+            return "of another workflow file"
+        if w.get("head_sha") != sha:
+            return "of another commit"
+        if not ref or w.get("head_branch") != ref:
+            return "of another branch than the head branch"
+        here = self.gh.repo.lower()
+        repos = [(w.get(k) or {}).get("full_name") for k in ("repository", "head_repository")]
+        if any(not isinstance(r, str) or r.lower() != here for r in repos):
+            return "of a fork or another repository"
+        if w.get("event") not in ("pull_request", "push"):
+            return "of an event other than pull_request or push"
+        if w.get("status") != "completed" or w.get("conclusion") != "success":
+            return "that did not succeed"
+        return None
 
     def prove(self, ex: tiers.Exemption, f: dict, others: list[dict], branch: str, base: str, sha: str, ref: str):
         if ex.proof == "number_keys":
@@ -528,7 +574,7 @@ class Run:
             proofs.tree_of(self.gh.tarball(base), base_root)
             return head_root, base_root, ex.script, script_text
 
-        return proofs.classlist(f["base"], f["head"], others, trees, self.build_origin(sha, ref))
+        return proofs.classlist(f["base"], f["head"], others, trees, self.build_origin(sha, ref, branch))
 
     def answer(self, pr: dict, files: list[dict], branch: str, last_check: dict | None, base_changed):
         sha = pr["head"]["sha"]
@@ -618,6 +664,14 @@ class Run:
 def line(h: dict) -> str:
     text = f"{h['repo']}#{h['pr']} {h['head_sha'][:7]}: {h['result']}"
     return text + (f": {h['reason']}" if h.get("reason") else "")
+
+
+def is_job(job: dict, check_run_id: int, run_id: int) -> bool:
+    """A job of the workflow run run_id whose check run is check_run_id (a job and its check run share the id)."""
+    if job.get("run_id") != run_id:
+        return False
+    url = str(job.get("check_run_url") or "")
+    return job.get("id") == check_run_id or url.endswith(f"/check-runs/{check_run_id}")
 
 
 def error_name(e: BaseException) -> str:
