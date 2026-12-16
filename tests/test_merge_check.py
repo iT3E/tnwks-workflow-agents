@@ -15,6 +15,7 @@ import shutil
 import string
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 import support  # noqa: F401  (sets the import path)
@@ -29,6 +30,8 @@ HAS_STRANDS = importlib.util.find_spec("strands") is not None
 HAS_BETTERLEAKS = shutil.which(os.environ.get("BETTERLEAKS") or scan.BETTERLEAKS) is not None
 NAME = fm.REPO.split("/", 1)[1]
 KEY = agent.prompt_key(NAME)
+STAMP = r"[0-9]{8}T[0-9]{6}Z"
+ISO = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
 
 
 def answer(**flags) -> str:
@@ -830,7 +833,7 @@ class KeptAnswer(Base):
         self.assertIn("the Merge check run could not be posted", head["reason"])
         self.assertIn("error", head)
         self.assertEqual(self.gh.check_posts(), [])
-        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:00000:{KEY}")
+        self.assertRegex(self.last_gate()["external_id"], rf"^fp:retry:flags:00000:{KEY}:{STAMP}$")
         head, ask = self.run_once()
         self.assertEqual(ask.texts, [])
         self.assertEqual(head["gate"], "success", head)
@@ -838,6 +841,71 @@ class KeptAnswer(Base):
         self.assertEqual((check["external_id"], check["conclusion"]), (f"flags:00000:{KEY}", "success"))
         self.assertIn(check["html_url"], self.last_gate()["output"]["summary"])
         self.assertEqual(self.run_once()[0]["result"], "unchanged")
+
+    def test_a_later_gate_post_keeps_the_answer_with_no_second_call(self):
+        self.gh.fail_check_posts = 1
+        self.assertEqual(len(self.run_once()[1].texts), 1)
+        self.gh.broken.add(f"/pulls/{fm.NUMBER}/files")
+        head, ask = self.run_once()
+        self.assertEqual(ask.texts, [])
+        self.assertIn("rule 3", head["reason"])
+        self.assertRegex(self.last_gate()["external_id"], rf"^fp:retry:flags:00000:{KEY}:{STAMP}$")
+        self.gh.broken.clear()
+        head, ask = self.run_once()
+        self.assertEqual(ask.texts, [])
+        self.assertEqual(head["gate"], "success", head)
+        self.assertEqual(len(self.gh.check_posts()), 1)
+        self.assertRegex(self.last_gate()["external_id"], r"^fp:[0-9a-f]{40}$")
+        self.assertEqual(self.run_once()[0]["result"], "unchanged")
+
+    def test_a_rule_6_hold_keeps_the_answer_with_no_second_call(self):
+        self.gh.fail_check_posts = 1
+        self.run_once()
+        with mock.patch.dict(os.environ, {"PRIVACY_TERMS": f"{PRIVACY_TERM}\nhelmrelease\n"}):
+            head, ask = self.run_once()
+            self.assertIn("rule 6", head["reason"])
+            self.assertEqual(ask.texts, [])
+            self.assertRegex(self.last_gate()["external_id"], rf"^fp:[0-9a-f]{{40}}:flags:00000:{KEY}:{STAMP}$")
+            self.assertEqual(self.run_once()[0]["result"], "unchanged")
+        head, ask = self.run_once()
+        self.assertEqual((head["gate"], ask.texts), ("success", []))
+        self.assertEqual(len(self.gh.check_posts()), 1)
+
+    def at(self, hour: int, minute: int):
+        return mock.patch.object(agent, "utc_now", lambda: datetime(2026, 12, 7, hour, minute, tzinfo=timezone.utc))
+
+    def test_a_kept_answer_keeps_the_time_of_the_answer(self):
+        self.gh.fail_check_posts = 2
+        with self.at(11, 30):
+            self.run_once()
+        with self.at(12, 30):
+            head, ask = self.run_once()
+        self.assertEqual(ask.texts, [])
+        self.assertTrue(self.last_gate()["external_id"].endswith(":20261207T113000Z"))
+
+    def test_a_kept_answer_older_than_a_change_of_the_base_asks_again(self):
+        self.gh.fail_check_posts = 1
+        with self.at(11, 30):
+            self.run_once()
+        self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T11:45:00Z"}]
+        self.gh.broken.add(f"/pulls/{fm.NUMBER}/files")
+        self.assertEqual(self.run_once()[1].texts, [])
+        self.assertTrue(self.last_gate()["external_id"].endswith(":20261207T113000Z"))
+        self.gh.broken.clear()
+        head, ask = self.run_once()
+        self.assertEqual(len(ask.texts), 1)
+        self.assertEqual(head["gate"], "success", head)
+
+    def test_a_merge_check_from_a_kept_answer_says_so(self):
+        self.gh.fail_check_posts = 1
+        self.run_once()
+        self.run_once()
+        [check] = self.gh.check_posts()
+        said = f"From a kept answer of the same head ({fm.HEAD}) and the same prompt (key {KEY})"
+        for part in ("summary", "text"):
+            self.assertIn(said, check["output"][part])
+        self.assertIn("The reason of the model was not kept.", check["output"]["text"])
+        self.assertEqual(check["output"]["title"], "No flag (kept answer)")
 
     def test_a_post_that_keeps_failing_never_asks_the_model_again(self):
         self.gh.fail_check_posts = 3
@@ -850,7 +918,7 @@ class KeptAnswer(Base):
         self.gh.fail_check_posts = 1
         self.run_once(Ask(answer(deletes_data=True)))
         code = gate.flags_code({name: name == "deletes_data" for name in gate.FLAGS})
-        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:{code}:{KEY}")
+        self.assertRegex(self.last_gate()["external_id"], rf"^fp:retry:flags:{code}:{KEY}:{STAMP}$")
         head, ask = self.run_once()
         self.assertEqual(ask.texts, [])
         self.assertEqual(head["gate"], "action_required")
@@ -860,7 +928,7 @@ class KeptAnswer(Base):
     def test_a_kept_failed_call_is_not_retried(self):
         self.gh.fail_check_posts = 1
         self.run_once(Ask(error=RuntimeError("the gateway is down")))
-        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:error:{KEY}")
+        self.assertRegex(self.last_gate()["external_id"], rf"^fp:retry:flags:error:{KEY}:{STAMP}$")
         head, ask = self.run_once()
         self.assertEqual(ask.texts, [])
         self.assertIn("rule 7: the model call of this head failed", head["reason"])
@@ -903,7 +971,7 @@ class PromptKey(Base):
     def test_a_kept_answer_of_another_prompt_asks_again(self):
         self.gh.fail_check_posts = 1
         self.run_once()
-        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:00000:{KEY}")
+        self.assertRegex(self.last_gate()["external_id"], rf"^fp:retry:flags:00000:{KEY}:{STAMP}$")
         with self.other_prompt():
             head, ask = self.run_once()
         self.assertEqual((head["gate"], len(ask.texts)), ("success", 1))
@@ -929,6 +997,7 @@ class MainRecord(Base):
 
     def record(self, run: dict) -> dict:
         data = json.loads(run["output"]["text"])
+        self.assertRegex(data.pop("read_at"), ISO)
         self.assertRegex(data.pop("decided_at"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         return data
 
@@ -937,6 +1006,7 @@ class MainRecord(Base):
         return {
             "format": "merge-check/main-inputs/v1",
             "branch": "main",
+            "main_sha": self.gh.main_sha(),
             "files": {p: fm.blob_sha(self.gh.main[p]) for p in (tiers.PATH, ".betterleaks.toml", script)},
             "code_version": agent.CODE_VERSION,
             "prompt_sha256": agent.prompt_sha(NAME),
@@ -962,6 +1032,26 @@ class MainRecord(Base):
         self.assertEqual(head["gate"], "action_required")
         self.assertEqual(self.record(self.last_gate())["files"][tiers.PATH], fm.blob_sha(hard))
         self.assertEqual(self.record(self.last_gate()), self.expected())
+
+    def test_main_is_read_at_one_commit_for_the_run(self):
+        pinned = self.gh.main_sha()
+        hard = fm.TIERS.replace('  ".github/",', f'  ".github/",\n  "{fm.PATH}",')
+        # A push to main right after the run resolved its commit: the run does not see it.
+        self.gh.on_pin = lambda: setattr(self.gh, "main", self.gh.main | {tiers.PATH: hard})
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "success", head)
+        record = self.record(self.last_gate())
+        self.assertEqual(record["main_sha"], pinned)
+        self.assertEqual(record["files"][tiers.PATH], fm.blob_sha(fm.TIERS))
+        paths = [r["path"] for r in self.gh.requests]
+        self.assertIn(f"/repos/{fm.REPO}/commits/main", paths)
+        by_name = [p for p in paths if "ref=main" in p or "/git/trees/main" in p or "/compare/main." in p]
+        self.assertEqual(by_name, [])
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        record = self.record(self.last_gate())
+        self.assertEqual(record["main_sha"], self.gh.main_sha())
+        self.assertEqual(record["files"][tiers.PATH], fm.blob_sha(hard))
 
     def test_a_missing_tier_file_is_null_in_the_record(self):
         del self.gh.main[tiers.PATH]

@@ -135,6 +135,12 @@ class FakeMergeGitHub:
         ]
         # The check suites by id: the suite of the Build Success run of the head.
         self.suites = {SUITE: {"id": SUITE, "head_sha": HEAD, "head_branch": "fix/example-chart", "app": ACTIONS_APP}}
+        # A GET of a path in broken answers 502, a passing fault of GitHub.
+        self.broken: set[str] = set()
+        # The files of the default branch at each commit that main_sha() named. on_pin runs once,
+        # after the next GET of the commit of main: a push to main during a run.
+        self.snapshots: dict[str, dict[str, str]] = {}
+        self.on_pin = None
         # A second open pull request of the agent, with the same files: set by second_pull().
         self.second: dict | None = None
         self.posted: list[dict] = []
@@ -187,9 +193,17 @@ class FakeMergeGitHub:
     def heads(self) -> set[str]:
         return {self.pull["head"]["sha"], *([self.second["head"]["sha"]] if self.second else [])}
 
+    def main_sha(self) -> str:
+        """The commit of the default branch: a hash of its files."""
+        sha = hashlib.sha1(json.dumps(sorted(self.main.items())).encode()).hexdigest()  # noqa: S324
+        self.snapshots[sha] = dict(self.main)
+        return sha
+
     def files_at(self, ref: str) -> dict[str, str]:
         if ref in ("main", "refs/heads/main"):
             return self.main
+        if ref in self.snapshots:
+            return self.snapshots[ref]
         if ref == BASE:
             return self.base
         if ref in self.heads():
@@ -235,6 +249,8 @@ class FakeMergeGitHub:
             return 201, run, None
         if method != "GET":
             return 404, {"message": "Not Found"}, None
+        if rest in self.broken:
+            return 502, {"message": "Bad Gateway"}, None
         if rest == "/pulls":
             pulls = [self.pull, *([self.second] if self.second else []), *self.others]
             return 200, (pulls if first else []), None
@@ -249,7 +265,24 @@ class FakeMergeGitHub:
         if m:
             runs = [*self.checks, *self.posted] if m.group(1) in self.heads() else []
             runs = [{"head_sha": m.group(1)} | r for r in runs if r.get("head_sha", m.group(1)) == m.group(1)]
+            if q.get("filter", ["latest"])[0] == "latest":
+                # As GitHub: only the newest run of each name (and App).
+                newest = {}
+                for r in runs:
+                    k = (r.get("name"), (r.get("app") or {}).get("id"))
+                    if k not in newest or (r.get("id") or 0) > (newest[k].get("id") or 0):
+                        newest[k] = r
+                runs = sorted(newest.values(), key=lambda r: r.get("id") or 0)
             return 200, {"total_count": len(runs), "check_runs": runs}, None
+        m = re.fullmatch(r"/commits/([^/]+)", rest)
+        if m:
+            if unquote(m.group(1)) != "main" or handler.headers.get("accept") != "application/vnd.github.sha":
+                return 404, {"message": "Not Found"}, None
+            sha = self.main_sha()
+            if self.on_pin:
+                hook, self.on_pin = self.on_pin, None
+                hook()
+            return 200, sha.encode(), {"content-type": "application/vnd.github.sha"}
         m = re.fullmatch(r"/check-suites/([0-9]+)", rest)
         if m:
             suite = self.suites.get(int(m.group(1)))
@@ -270,7 +303,8 @@ class FakeMergeGitHub:
                 for f in sorted(files)
             ]
             return 200, {"tree": tree, "truncated": False}, None
-        if rest.startswith("/compare/main...") and rest.removeprefix("/compare/main...") in self.heads():
+        m = re.fullmatch(r"/compare/([^.]+)\.\.\.([0-9a-f]{40})", rest)
+        if m and (m.group(1) == "main" or m.group(1) in self.snapshots) and m.group(2) in self.heads():
             return 200, {"merge_base_commit": {"sha": BASE}}, None
         m = re.fullmatch(r"/tarball/([0-9a-f]{40})", rest)
         if m:

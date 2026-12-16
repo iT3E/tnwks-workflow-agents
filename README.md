@@ -425,8 +425,14 @@ model no second time for one head; a new prompt asks it again. The scan of rule 
 answer counts, so a new privacy term or betterleaks rule holds a head that
 already has an answer. When the post of a `Merge check` run fails after the
 model answered, the `Merge gate` run keeps the answer in its `external_id`
-(`fp:retry:flags:00000:<key>`), and the next run posts the `Merge check` run from
-it with no new model call.
+(`fp:retry:flags:00000:<key>:<time>`, the time of the answer in UTC, such
+as `20261216T050000Z`). The check runs API lists only the newest run of each
+name, so each later `Merge gate` run of that head carries the same suffix
+(`fp:<fingerprint>:flags:00000:<key>:<time>` or `fp:retry:flags:...`) until a
+`Merge check` run is posted. The next run that gets past rules 1 to 6 posts
+the `Merge check` run from it, with no new model call. That run says in its
+title, summary and text that it comes from a kept answer of the same head
+and prompt; the reason of the model is not kept.
 
 An error of the code on one head sends that head to the owner (rule 3, the
 type of the error and its line in the summary) and the run goes on with the
@@ -440,20 +446,33 @@ Each `Merge gate` run records the inputs of the default branch that it was
 decided on, as one JSON line in its `output.text` (sorted keys):
 
 ```json
-{"branch":"main","code_version":"<16 hex>","decided_at":"2026-12-16T05:00:00Z","files":{".betterleaks.toml":"<blob>",".github/merge-tiers.toml":"<blob>","<script>":"<blob>"},"format":"merge-check/main-inputs/v1","prompt_sha256":"<64 hex>"}
+{"branch":"main","code_version":"<16 hex>","decided_at":"2026-12-16T05:01:00Z","files":{".betterleaks.toml":"<blob>",".github/merge-tiers.toml":"<blob>","<script>":"<blob>"},"format":"merge-check/main-inputs/v1","main_sha":"<40 hex>","prompt_sha256":"<64 hex>","read_at":"2026-12-16T05:00:00Z"}
 ```
 
 | Key | Value |
 | --- | --- |
-| `format` | `merge-check/main-inputs/v1`; a new form gets a new value |
+| `format` | `merge-check/main-inputs/v1`; a change that is not additive gets a new value |
 | `branch` | The default branch |
-| `files` | The blob SHA on the default branch of the tier file, the betterleaks config and each exception `script` of the tier file; `null` for a file that is not there |
+| `main_sha` | The commit of the default branch for the run: the run resolves the branch once and reads each input of the default branch at that commit |
+| `read_at` | When the run resolved `main_sha`, UTC |
+| `files` | The blob SHA at `main_sha` of the tier file, the betterleaks config and each exception `script` of the tier file; `null` for a file that is not there |
 | `code_version` | A hash of the code of the agent |
 | `prompt_sha256` | The SHA-256 of the prompt of the repository |
-| `decided_at` | When the run decided the gate, UTC |
+| `decided_at` | When the run posted the gate, UTC. It can be minutes after `read_at` when the run asks the model for several heads |
 
-The write guard refuses a green gate whose `files` differ from the blobs on
-the default branch now.
+`main_sha` and `read_at` were added to v1 after its first version. The change
+is additive, so the format stays v1: a reader takes the keys it knows and
+ignores the others.
+
+The write guard must refuse a green `Merge gate` run:
+
+- with no `output.text`, or one that does not parse as one JSON object;
+- whose `format` is not `merge-check/main-inputs/v1` (a gate made before the
+  record has none);
+- whose `files` differ from the blobs on the default branch now.
+
+A newer commit of the default branch with the same blobs does not void a
+gate.
 
 ## The Renovate reviewer
 

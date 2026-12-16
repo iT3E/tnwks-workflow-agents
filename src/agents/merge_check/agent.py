@@ -65,8 +65,10 @@ REQUIRED = (
 )
 MAX_DIFF = 60_000
 MAX_FILES = 100
-# A Merge gate run that keeps a model answer whose Merge check run could not be posted.
-KEPT = re.compile(r"fp:retry:flags:([01]{5}|error):([0-9a-f]{16})")
+# A Merge gate run that keeps a model answer whose Merge check run could not be posted: the flags, the
+# key of the prompt and the time of the answer. Each later Merge gate run of the head carries it until
+# a Merge check run is posted, as the check runs API lists only the newest run of each name.
+KEPT = re.compile(r"fp:(?:retry|[0-9a-f]{40}):flags:([01]{5}|error):([0-9a-f]{16}):([0-9]{8}T[0-9]{6}Z)")
 # The external_id of a Merge check run: the flags (or error, none) and the key of the prompt they were made under.
 ANSWER_ID = re.compile(r"flags:([01]{5}|error|none):([0-9a-f]{16})")
 # The format of the record of the main inputs in the output.text of each Merge gate run.
@@ -109,6 +111,15 @@ def code_version() -> str:
 
 
 CODE_VERSION = code_version()
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def stamp(when: datetime) -> str:
+    """A time in the compact UTC form of a kept answer, such as 20261216T050000Z."""
+    return when.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 def prompt_sha(name: str) -> str:
@@ -216,9 +227,17 @@ class Run:
     def main_branch(self, pr: dict) -> str:
         return pr["base"]["repo"]["default_branch"]
 
+    def main_commit(self, branch: str) -> str:
+        """The commit of the default branch for this run. It is resolved once, and each input of the
+        default branch is read at it, so a push to the branch during the run changes nothing it reads."""
+        if "sha" not in self._main:
+            self._main["sha"] = self.gh.commit_sha(branch)
+            self._main["read_at"] = utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        return self._main["sha"]
+
     def main_tree(self, branch: str) -> dict[str, dict]:
         if "tree" not in self._main:
-            self._main["tree"] = self.gh.tree_entries(branch)
+            self._main["tree"] = self.gh.tree_entries(self.main_commit(branch))
         return self._main["tree"]
 
     def main_inputs(self, branch: str) -> list:
@@ -240,6 +259,8 @@ class Run:
             self._main["record"] = {
                 "format": RECORD_FORMAT,
                 "branch": branch,
+                "main_sha": self._main["sha"],
+                "read_at": self._main["read_at"],
                 "files": dict(blobs),
                 "code_version": CODE_VERSION,
                 "prompt_sha256": self.prompt_sha,
@@ -251,17 +272,18 @@ class Run:
         Merge gate run. The write guard refuses a green gate whose files differ from the blobs on the
         default branch now."""
         self.main_inputs(branch)
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
         return json.dumps(self._main["record"] | {"decided_at": now}, sort_keys=True, separators=(",", ":"))
 
     def tier_file(self, branch: str) -> tiers.Tiers:
         if "tiers" not in self._main:
             try:
                 files = self.main_tree(branch)
-                text = self.gh.text_at(tiers.PATH, branch)
+                ref = self.main_commit(branch)
+                text = self.gh.text_at(tiers.PATH, ref)
                 if text is None:
                     raise tiers.TierError(f"no {tiers.PATH} on the default branch")
-                self._main["tiers"] = tiers.parse(text, set(files), lambda p: self.gh.text_at(p, branch))
+                self._main["tiers"] = tiers.parse(text, set(files), lambda p: self.gh.text_at(p, ref))
             except (GitHubError, tiers.TierError) as e:
                 self._main["tiers"] = e
         found = self._main["tiers"]
@@ -272,7 +294,7 @@ class Run:
     def main_text(self, path: str, branch: str) -> str | None:
         key = ("text", path)
         if key not in self._main:
-            self._main[key] = self.gh.text_at(path, branch)
+            self._main[key] = self.gh.text_at(path, self.main_commit(branch))
         return self._main[key]
 
     # ---- one head
@@ -285,15 +307,21 @@ class Run:
         others = [r for r in runs if r not in mine]
         fp = fingerprint(pr, comments, others, self.main_inputs(self.main_branch(pr)))
         last = newest(mine, GATE)
-        if last and last.get("external_id") == f"fp:{fp}":
+        last_id = (last or {}).get("external_id") or ""
+        if last and (last_id == f"fp:{fp}" or last_id.startswith(f"fp:{fp}:flags:")):
             return out | {"result": "unchanged", "gate": last.get("conclusion")}
         last_check = newest(mine, CHECK)
         kept = newest([r for r in mine if KEPT.fullmatch(r.get("external_id") or "")], GATE)
+        carry = ""
         if kept and (last_check is None or (kept.get("id") or 0) > (last_check.get("id") or 0)):
             # The answer of an earlier run whose Merge check run could not be posted: it counts as
-            # that run would, and its Merge check run is posted now, with no new model call.
-            code, key = KEPT.fullmatch(kept["external_id"]).groups()
-            last_check = {"external_id": f"flags:{code}:{key}", "completed_at": kept.get("completed_at"), "kept": True}
+            # that run would, at the time of the answer, and its Merge check run is posted now with no
+            # new model call. Until then each Merge gate run of the head carries it (see KEPT).
+            code, key, when = KEPT.fullmatch(kept["external_id"]).groups()
+            made = f"{when[:4]}-{when[4:6]}-{when[6:8]}T{when[9:11]}:{when[11:13]}:{when[13:15]}Z"
+            last_check = {"external_id": f"flags:{code}:{key}", "completed_at": made, "kept": True, "when": when}
+            if key == self.prompt_key:
+                carry = f":flags:{code}:{key}:{when}"
         try:
             result, check = self.decide(pr, comments, others, last_check)
         except tiers.TierError as e:
@@ -325,21 +353,29 @@ class Run:
                 why = f"rule 3: the Merge check run could not be posted ({e}); the next run posts it"
                 why += " from the kept answer"
                 result = Gate(ACTION, why, retry=True)
-                self.gh.post_check_run(self.gate_body(pr, result, f"fp:retry:flags:{code}:{self.prompt_key}"))
+                # A kept answer that fails to post again keeps the time of the answer, not of this run.
+                used = last_check is not None and last_check.get("used")
+                when = last_check["when"] if used else stamp(utc_now())
+                self.gh.post_check_run(self.gate_body(pr, result, f"fp:retry:flags:{code}:{self.prompt_key}:{when}"))
                 return out | {"result": result.conclusion, "gate": result.conclusion, "reason": result.reason}
+            carry = ""
             if result.record == "<check>":
                 result.record = posted.get("html_url") or f"check run {posted.get('id')}"
-        self.gh.post_check_run(self.gate_body(pr, result, "fp:retry" if result.retry else f"fp:{fp}"))
+        gate_id = ("fp:retry" if result.retry else f"fp:{fp}") + carry
+        self.gh.post_check_run(self.gate_body(pr, result, gate_id))
         return out | {"result": result.conclusion, "gate": result.conclusion, "reason": result.reason}
 
-    def check_body(self, sha: str, conclusion: str, summary: str, code: str, title: str = "") -> dict:
+    def check_body(self, sha: str, conclusion: str, summary: str, code: str, title: str = "", text: str = "") -> dict:
+        output = {"title": (title or summary)[:200], "summary": summary[:60000]}
+        if text:
+            output["text"] = text[:60000]
         return {
             "name": CHECK,
             "head_sha": sha,
             "status": "completed",
             "conclusion": conclusion,
             "external_id": f"flags:{code}:{self.prompt_key}",
-            "output": {"title": (title or summary)[:200], "summary": summary[:60000]},
+            "output": output,
         }
 
     def gate_body(self, pr: dict, result: Gate, external_id: str) -> dict:
@@ -397,7 +433,7 @@ class Run:
         if any(not isinstance(n, str) or CONTROL.search(n) for f in files for n in tiers.names(f)):
             return Gate(ACTION, "rule 3: a changed path has a line break or another control character"), None
         rules = self.tier_file(branch)
-        base = self.gh.merge_base(branch, sha)
+        base = self.gh.merge_base(self.main_commit(branch), sha)
         links = "link_or_submodule" in rules.rules
         modes, base_modes = (self.gh.tree(sha), self.gh.tree(base)) if links else ({}, {})
         for f in files:
@@ -534,15 +570,23 @@ class Run:
         if made is None or (changed is not None and made <= changed):
             return None
         kept = bool(last_check.get("kept"))
-        note = "The answer of an earlier run of this head, kept in its Merge gate run when the post of this run failed."
+        note = (
+            f"From a kept answer of the same head ({sha}) and the same prompt (key {self.prompt_key}):"
+            f" an earlier run asked the model at {last_check.get('completed_at')}, the post of its Merge"
+            " check run failed, and its Merge gate run kept the flags. The reason of the model was not kept."
+        )
         if code == ERROR:
             why = "rule 7: the model call of this head failed; a push makes a new head"
-            return Gate(ACTION, why), (self.check_body(sha, "neutral", f"{why}. {note}", ERROR) if kept else None)
+            if not kept:
+                return Gate(ACTION, why), None
+            last_check["used"] = True
+            return Gate(ACTION, why), self.check_body(sha, "neutral", f"{why}. {note}", ERROR, text=note)
         flags = gate.flags_of(code)
         if flags is None:
             return None
         if kept:
-            return gate.from_flags(flags, "<check>"), self.flags_check(sha, flags, note)
+            last_check["used"] = True
+            return gate.from_flags(flags, "<check>"), self.flags_check(sha, flags, note, kept=True)
         return gate.from_flags(flags, last_check.get("html_url") or ""), None
 
     def scan_block(self, sha: str, block: str, branch: str, post: bool):
@@ -559,12 +603,13 @@ class Run:
             why = f"rule 6: the scan could not run ({e}); no model call"
         return Gate(ACTION, why), (self.check_body(sha, "neutral", why, NO_CALL) if post else None)
 
-    def flags_check(self, sha: str, flags: dict[str, bool], note: str) -> dict:
+    def flags_check(self, sha: str, flags: dict[str, bool], note: str, kept: bool = False) -> dict:
         table = "\n".join(f"| {name} | {str(flags[name]).lower()} |" for name in gate.FLAGS)
         summary = f"| Flag | Answer |\n| --- | --- |\n{table}\n\n{note}"
         raised = [name for name in gate.FLAGS if flags[name]]
-        title = f"Flags: {', '.join(raised)}" if raised else "No flag"
-        return self.check_body(sha, "neutral" if raised else "success", summary, gate.flags_code(flags), title)
+        title = (f"Flags: {', '.join(raised)}" if raised else "No flag") + (" (kept answer)" if kept else "")
+        code = gate.flags_code(flags)
+        return self.check_body(sha, "neutral" if raised else "success", summary, code, title, note if kept else "")
 
     def pulls(self) -> list[dict]:
         return [p for p in self.gh.open_pulls() if ((p.get("user") or {}).get("login") or "").lower() in self.apps]

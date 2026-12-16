@@ -13,7 +13,9 @@ provider github-merge-check allows:
     GET  /repos/{owner}/{repo}/pulls/{number}/commits
     GET  /repos/{owner}/{repo}/issues/{number}/comments
     GET  /repos/{owner}/{repo}/issues/{number}/events
-    GET  /repos/{owner}/{repo}/commits/{sha}/check-runs
+    GET  /repos/{owner}/{repo}/commits/{sha}/check-runs?filter=latest
+    GET  /repos/{owner}/{repo}/commits/{branch}   (Accept: application/vnd.github.sha, the commit SHA only)
+    GET  /repos/{owner}/{repo}/check-suites/{id}
     GET  /repos/{owner}/{repo}/contents/{path}?ref={sha}
     GET  /repos/{owner}/{repo}/git/trees/{sha}?recursive=1
     GET  /repos/{owner}/{repo}/compare/{base}...{head}
@@ -104,6 +106,14 @@ class Repo:
         if data.get("total_count", 0) > len(runs):
             raise GitHubError("GET check-runs: more than one page")
         return runs
+
+    def commit_sha(self, ref: str) -> str:
+        """The commit SHA of a branch, with the media type that answers the SHA only."""
+        r = self._get(f"/commits/{quote(ref, safe='')}", headers={"Accept": "application/vnd.github.sha"})
+        sha = r.content.decode("ascii", "replace").strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise GitHubError("GET commits: not a commit SHA")
+        return sha
 
     def check_suite(self, suite_id: int) -> dict:
         """A check suite: its App, head SHA and head branch (the Checks read permission)."""
