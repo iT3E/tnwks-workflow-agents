@@ -382,14 +382,29 @@ The tier file is `.github/merge-tiers.toml` of the default branch (never of
 the head): `[hard] paths`, `[[hard.blocks]]` (a file and two marker lines),
 `[hard.content] rules` (`sops`, `link_or_submodule`, `path_out_of_folder`,
 `unparsed_yaml`) and `[[exceptions]]` with the proof `number_keys` or
-`classlist` (with `script`, the path of the generator). A pattern, a block
-or an exception that matches no file of the default branch is an error. The
+`classlist`. The `classlist` exception needs a third key, `script`: the path
+of the generator on the default branch, which the proof runs. A pattern, a
+block, an exception or a `script` that matches no file of the default branch
+is an error. An exception of the class lists:
+
+```toml
+[[exceptions]]
+path = "kubernetes/apps/flux-system/admission/app/policy.yaml"
+proof = "classlist"
+script = "kubernetes/apps/flux-system/admission/classlist.py"
+```
+
+The The
 proof `classlist` runs the generator of the default branch over the tree of
 the head and of the merge base, as data, in a child process with no
 variable of the run but `PATH`, `LANG` and `HOME`. It counts only the newest
 `Build Success` run of the GitHub Actions App on the head; a run of that
-name by another App fails the proof. A head that adds a Flux Kustomization
-stays with the owner.
+name by another App fails the proof. The check suite of that run must be of
+GitHub Actions, for the head SHA and the head branch of the pull request; a
+run with no check suite, or in a suite of another App, commit or branch,
+fails the proof. The workflow file of the run is not checked, as that read
+needs the Actions permission, which the App does not have. A head that adds a
+Flux Kustomization stays with the owner.
 
 The model call is one request with no tools: the prompt of
 `src/agents/merge_check/prompt.py`, then the block of the pull request (its
@@ -402,13 +417,15 @@ Each handled head gets a `Merge gate` run (`success`, `failure` or
 success: the owner command or the `Merge check` run). A head with no
 `Merge check` run gets one: `success` for five false flags, `neutral` for a
 flag, an error or no call, with the flags and the reason of the model. Its
-`external_id` keeps the flags (`flags:00000`), so a later run reuses an
-answer that is newer than the last change of the base and asks the model no
-second time for one head. The scan of rule 6 runs again before a stored
+`external_id` keeps the flags and the key of the prompt
+(`flags:00000:<key>`, the first 16 hex characters of the SHA-256 of the
+prompt of the repository). A later run reuses an answer that was made under
+the same prompt and is newer than the last change of the base, and asks the
+model no second time for one head; a new prompt asks it again. The scan of rule 6 runs again before a stored
 answer counts, so a new privacy term or betterleaks rule holds a head that
 already has an answer. When the post of a `Merge check` run fails after the
 model answered, the `Merge gate` run keeps the answer in its `external_id`
-(`fp:retry:flags:00000`), and the next run posts the `Merge check` run from
+(`fp:retry:flags:00000:<key>`), and the next run posts the `Merge check` run from
 it with no new model call.
 
 An error of the code on one head sends that head to the owner (rule 3, the
@@ -418,6 +435,25 @@ such heads, so the alert of the schedule fires. An error of GitHub on the
 list of pull requests or on a post fails the repository, but for the post of
 a `Merge check` run that holds a model answer: that head keeps the answer
 and counts as a head with an error.
+
+Each `Merge gate` run records the inputs of the default branch that it was
+decided on, as one JSON line in its `output.text` (sorted keys):
+
+```json
+{"branch":"main","code_version":"<16 hex>","decided_at":"2026-12-16T05:00:00Z","files":{".betterleaks.toml":"<blob>",".github/merge-tiers.toml":"<blob>","<script>":"<blob>"},"format":"merge-check/main-inputs/v1","prompt_sha256":"<64 hex>"}
+```
+
+| Key | Value |
+| --- | --- |
+| `format` | `merge-check/main-inputs/v1`; a new form gets a new value |
+| `branch` | The default branch |
+| `files` | The blob SHA on the default branch of the tier file, the betterleaks config and each exception `script` of the tier file; `null` for a file that is not there |
+| `code_version` | A hash of the code of the agent |
+| `prompt_sha256` | The SHA-256 of the prompt of the repository |
+| `decided_at` | When the run decided the gate, UTC |
+
+The write guard refuses a green gate whose `files` differ from the blobs on
+the default branch now.
 
 ## The Renovate reviewer
 

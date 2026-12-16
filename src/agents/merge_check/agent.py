@@ -41,6 +41,7 @@ import os
 import re
 import shutil
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
 from contract import ConfigError, InputError
@@ -65,7 +66,11 @@ REQUIRED = (
 MAX_DIFF = 60_000
 MAX_FILES = 100
 # A Merge gate run that keeps a model answer whose Merge check run could not be posted.
-KEPT = re.compile(r"fp:retry:flags:([01]{5}|error)")
+KEPT = re.compile(r"fp:retry:flags:([01]{5}|error):([0-9a-f]{16})")
+# The external_id of a Merge check run: the flags (or error, none) and the key of the prompt they were made under.
+ANSWER_ID = re.compile(r"flags:([01]{5}|error|none):([0-9a-f]{16})")
+# The format of the record of the main inputs in the output.text of each Merge gate run.
+RECORD_FORMAT = "merge-check/main-inputs/v1"
 # A line break or other control character in a path could add lines of its own to the block of the model.
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 BETTERLEAKS_CONFIG = ".betterleaks.toml"
@@ -104,6 +109,16 @@ def code_version() -> str:
 
 
 CODE_VERSION = code_version()
+
+
+def prompt_sha(name: str) -> str:
+    """The SHA-256 of the prompt of a repository (its name without the owner)."""
+    return hashlib.sha256(prompt.text(name).encode()).hexdigest()
+
+
+def prompt_key(name: str) -> str:
+    """The key of the prompt in the external_id of an answer: a new prompt asks the model again."""
+    return prompt_sha(name)[:16]
 
 
 def csv(name: str) -> set[str]:
@@ -191,6 +206,10 @@ class Run:
         self.terms = scan.patterns(terms)
         # A hash of the terms, never the terms: a new list decides each open head again (rule 6).
         self.terms_hash = hashlib.sha256("\n".join(sorted(terms)).encode()).hexdigest()
+        name = gh.repo.split("/", 1)[1]
+        self.prompt_text = prompt.text(name)
+        self.prompt_sha = prompt_sha(name)
+        self.prompt_key = self.prompt_sha[:16]
         self._main: dict = {}
 
     # ---- the default branch, read once for each repository and run
@@ -205,9 +224,10 @@ class Run:
     def main_inputs(self, branch: str) -> list:
         """What the gate of each head reads besides the pull request: by blob on the default branch,
         the tier file, the betterleaks config and the script of each exception; the version of this
-        code; and a hash of the privacy terms. When one of them changes, each open head is decided
-        again. A model answer for a head still counts, once the scan of rule 6 has run again on its
-        diff."""
+        code; the hash of the prompt; and a hash of the privacy terms. When one of them changes, each
+        open head is decided again. A model answer for a head still counts when it was made under the
+        same prompt, once the scan of rule 6 has run again on its diff. The Merge gate run records the
+        inputs of the default branch (record()), never the terms."""
         if "inputs" not in self._main:
             tree = self.main_tree(branch)
             paths = [tiers.PATH, BETTERLEAKS_CONFIG]
@@ -216,8 +236,23 @@ class Run:
             except tiers.TierError:
                 pass
             blobs = [[p, (tree.get(p) or {}).get("sha")] for p in paths]
-            self._main["inputs"] = [CODE_VERSION, self.terms_hash, blobs]
+            self._main["inputs"] = [CODE_VERSION, self.prompt_sha, self.terms_hash, blobs]
+            self._main["record"] = {
+                "format": RECORD_FORMAT,
+                "branch": branch,
+                "files": dict(blobs),
+                "code_version": CODE_VERSION,
+                "prompt_sha256": self.prompt_sha,
+            }
         return self._main["inputs"]
+
+    def record(self, branch: str) -> str:
+        """The main inputs a gate was decided on, and when: one JSON line in the output.text of each
+        Merge gate run. The write guard refuses a green gate whose files differ from the blobs on the
+        default branch now."""
+        self.main_inputs(branch)
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return json.dumps(self._main["record"] | {"decided_at": now}, sort_keys=True, separators=(",", ":"))
 
     def tier_file(self, branch: str) -> tiers.Tiers:
         if "tiers" not in self._main:
@@ -257,8 +292,8 @@ class Run:
         if kept and (last_check is None or (kept.get("id") or 0) > (last_check.get("id") or 0)):
             # The answer of an earlier run whose Merge check run could not be posted: it counts as
             # that run would, and its Merge check run is posted now, with no new model call.
-            code = KEPT.fullmatch(kept["external_id"]).group(1)
-            last_check = {"external_id": f"flags:{code}", "completed_at": kept.get("completed_at"), "kept": True}
+            code, key = KEPT.fullmatch(kept["external_id"]).groups()
+            last_check = {"external_id": f"flags:{code}:{key}", "completed_at": kept.get("completed_at"), "kept": True}
         try:
             result, check = self.decide(pr, comments, others, last_check)
         except tiers.TierError as e:
@@ -280,7 +315,7 @@ class Run:
             try:
                 posted = self.gh.post_check_run(check)
             except GitHubError as e:
-                code = check["external_id"].removeprefix("flags:")
+                code = ANSWER_ID.fullmatch(check["external_id"]).group(1)
                 if code == NO_CALL:
                     raise
                 # The model answered: the Merge gate run keeps the answer, so the next run posts the
@@ -290,7 +325,7 @@ class Run:
                 why = f"rule 3: the Merge check run could not be posted ({e}); the next run posts it"
                 why += " from the kept answer"
                 result = Gate(ACTION, why, retry=True)
-                self.gh.post_check_run(self.gate_body(pr, result, f"fp:retry:flags:{code}"))
+                self.gh.post_check_run(self.gate_body(pr, result, f"fp:retry:flags:{code}:{self.prompt_key}"))
                 return out | {"result": result.conclusion, "gate": result.conclusion, "reason": result.reason}
             if result.record == "<check>":
                 result.record = posted.get("html_url") or f"check run {posted.get('id')}"
@@ -303,7 +338,7 @@ class Run:
             "head_sha": sha,
             "status": "completed",
             "conclusion": conclusion,
-            "external_id": f"flags:{code}",
+            "external_id": f"flags:{code}:{self.prompt_key}",
             "output": {"title": (title or summary)[:200], "summary": summary[:60000]},
         }
 
@@ -321,7 +356,11 @@ class Run:
             "conclusion": result.conclusion,
             "external_id": external_id,
             "details_url": pr.get("html_url"),
-            "output": {"title": result.reason[:200], "summary": "\n\n".join(lines)[:60000]},
+            "output": {
+                "title": result.reason[:200],
+                "summary": "\n\n".join(lines)[:60000],
+                "text": self.record(self.main_branch(pr)),
+            },
         }
 
     def decide(self, pr: dict, comments: list[dict], others: list[dict], last_check: dict | None):
@@ -386,7 +425,7 @@ class Run:
             if ex is None:
                 hard.append(f"{shown} ({pats[0]})")
                 continue
-            proof = self.prove(ex, f, others, branch, base, sha)
+            proof = self.prove(ex, f, others, branch, base, sha, pr["head"]["ref"])
             if proof.status == proofs.FAIL:
                 hard.append(f"{shown}: {proof.reason}")
             elif proof.status == proofs.WAIT:
@@ -413,7 +452,29 @@ class Run:
         result.retry = result.retry or retry
         return result, check
 
-    def prove(self, ex: tiers.Exemption, f: dict, others: list[dict], branch: str, base: str, sha: str):
+    def build_origin(self, sha: str, ref: str):
+        """Why the Build Success run that proof 3 counts may not be the CI run of this head, or None.
+        Its check suite must be of GitHub Actions, for this head SHA and the head branch. The
+        workflow file of the run is not checked: that read needs the Actions permission."""
+
+        def why(run: dict) -> str | None:
+            if run.get("head_sha") != sha:
+                return "is not for the head"
+            suite_id = (run.get("check_suite") or {}).get("id")
+            if not isinstance(suite_id, int) or isinstance(suite_id, bool):
+                return "names no check suite"
+            suite = self.gh.check_suite(suite_id)
+            if not proofs.from_actions(suite):
+                return "is in a check suite of another App than GitHub Actions"
+            if suite.get("head_sha") != sha:
+                return "is in a check suite of another commit"
+            if not ref or suite.get("head_branch") != ref:
+                return "is in a check suite of another branch than the head branch"
+            return None
+
+        return why
+
+    def prove(self, ex: tiers.Exemption, f: dict, others: list[dict], branch: str, base: str, sha: str, ref: str):
         if ex.proof == "number_keys":
             return proofs.number_keys(f["base"], f["head"])
 
@@ -431,7 +492,7 @@ class Run:
             proofs.tree_of(self.gh.tarball(base), base_root)
             return head_root, base_root, ex.script, script_text
 
-        return proofs.classlist(f["base"], f["head"], others, trees)
+        return proofs.classlist(f["base"], f["head"], others, trees, self.build_origin(sha, ref))
 
     def answer(self, pr: dict, files: list[dict], branch: str, last_check: dict | None, base_changed):
         sha = pr["head"]["sha"]
@@ -445,7 +506,7 @@ class Run:
             return held
         if stored is not None:
             return stored
-        text = prompt.text(self.gh.repo.split("/", 1)[1]) + "\n" + block
+        text = self.prompt_text + "\n" + block
         try:
             reply = self.ask(text, NAME)
         except Exception as e:  # noqa: BLE001  (each failure of the call sends the head to the owner)
@@ -463,7 +524,11 @@ class Run:
         None. A kept answer comes with the Merge check run to post for it."""
         if last_check is None:
             return None
-        code = (last_check.get("external_id") or "").removeprefix("flags:")
+        m = ANSWER_ID.fullmatch(last_check.get("external_id") or "")
+        if m is None or m.group(2) != self.prompt_key:
+            # An answer made under another prompt does not count: the model is asked again.
+            return None
+        code = m.group(1)
         made = gate.when(last_check.get("completed_at"))
         changed = base_changed()
         if made is None or (changed is not None and made <= changed):

@@ -7,8 +7,9 @@ is a number at both.
 classlist: the made class lists of the Flux admission policy.
   1. The text outside the blocks of classlist.py is the same at the base and the head.
   2. "classlist.py check" of the default branch passes on the tree of the head.
-  3. The newest Build Success run of the GitHub Actions App is green on the head, and no
-     other App posted a run of that name.
+  3. The newest Build Success run of the GitHub Actions App is green on the head, no other
+     App posted a run of that name, and its check suite is of GitHub Actions, for the head SHA
+     and the head branch (origin, from the caller).
   4. Each name that leaves a made list is gone from the Flux tree of the head, and the head
      names no Flux Kustomization that the base does not.
 The tree of a commit is the folder kubernetes/ of its tarball (tree_of); the
@@ -147,7 +148,7 @@ def outside_blocks(text: str) -> str | None:
     return "\n".join(out)
 
 
-def _from_actions(run: dict) -> bool:
+def from_actions(run: dict) -> bool:
     app = run.get("app") or {}
     return app.get("slug") == ACTIONS_APP["slug"] and app.get("id") == ACTIONS_APP["id"]
 
@@ -157,7 +158,7 @@ def build_state(check_runs: list[dict]) -> tuple[str, str]:
     counts: PASS when it is green, WAIT while it runs or when there is none yet, FAIL when it ended
     in another way or when another App posted a run of that name."""
     runs = [r for r in check_runs if r.get("name") == BUILD_CHECK]
-    if any(not _from_actions(r) for r in runs):
+    if any(not from_actions(r) for r in runs):
         return FAIL, f"classlist: a {BUILD_CHECK} run of another App than GitHub Actions is on the head"
     if not runs:
         return WAIT, f"classlist: waits for {BUILD_CHECK} on the head"
@@ -167,6 +168,10 @@ def build_state(check_runs: list[dict]) -> tuple[str, str]:
     if last.get("conclusion") != "success":
         return FAIL, f"classlist: {BUILD_CHECK} is not green on the head"
     return PASS, ""
+
+
+def newest_build(check_runs: list[dict]) -> dict:
+    return max((r for r in check_runs if r.get("name") == BUILD_CHECK), key=lambda r: r.get("id") or 0)
 
 
 def tree_of(tarball: bytes, into: Path) -> None:
@@ -260,9 +265,11 @@ def classlist(
     head: str | None,
     check_runs: list[dict],
     trees=None,
+    origin=None,
 ) -> Proof:
     """The four proofs. trees() returns (head root, base root, script, script text) and is called
-    only when proofs 1 and 3 pass, since it reads two tarballs."""
+    only when proofs 1 and 3 pass, since it reads two tarballs. origin(run) says why the Build
+    Success run that counts may not be the CI run of the head, or None; any doubt fails proof 3."""
     if base is None or head is None:
         return Proof(FAIL, "classlist: the file is not there at the base and the head")
     a, b = outside_blocks(base), outside_blocks(head)
@@ -273,6 +280,10 @@ def classlist(
     build, why = build_state(check_runs)
     if build != PASS:
         return Proof(build, why)
+    if origin is not None:
+        problem = origin(newest_build(check_runs))
+        if problem:
+            return Proof(FAIL, f"classlist: the {BUILD_CHECK} run {problem}")
     try:
         head_root, base_root, script, script_text = trees()
         done = run_script(head_root, script, script_text, "check")

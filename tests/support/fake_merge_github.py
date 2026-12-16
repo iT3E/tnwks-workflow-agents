@@ -73,6 +73,7 @@ MAIN_FILES = {
 
 
 ACTIONS_APP = {"id": 15368, "slug": "github-actions"}
+SUITE = 31
 
 
 def blob_sha(text: str) -> str:
@@ -123,8 +124,17 @@ class FakeMergeGitHub:
         self.events: list[dict] = []
         self.activity = [{"activity_type": "push", "after": HEAD, "timestamp": "2026-12-07T08:00:00Z"}]
         self.checks = [
-            {"id": 1, "name": "Build Success", "status": "completed", "conclusion": "success", "app": ACTIONS_APP}
+            {
+                "id": 1,
+                "name": "Build Success",
+                "status": "completed",
+                "conclusion": "success",
+                "app": ACTIONS_APP,
+                "check_suite": {"id": SUITE},
+            }
         ]
+        # The check suites by id: the suite of the Build Success run of the head.
+        self.suites = {SUITE: {"id": SUITE, "head_sha": HEAD, "head_branch": "fix/example-chart", "app": ACTIONS_APP}}
         # A second open pull request of the agent, with the same files: set by second_pull().
         self.second: dict | None = None
         self.posted: list[dict] = []
@@ -238,8 +248,12 @@ class FakeMergeGitHub:
         m = re.fullmatch(r"/commits/([0-9a-f]{40})/check-runs", rest)
         if m:
             runs = [*self.checks, *self.posted] if m.group(1) in self.heads() else []
-            runs = [r for r in runs if r.get("head_sha", m.group(1)) == m.group(1)]
+            runs = [{"head_sha": m.group(1)} | r for r in runs if r.get("head_sha", m.group(1)) == m.group(1)]
             return 200, {"total_count": len(runs), "check_runs": runs}, None
+        m = re.fullmatch(r"/check-suites/([0-9]+)", rest)
+        if m:
+            suite = self.suites.get(int(m.group(1)))
+            return (200, suite, None) if suite else (404, {"message": "Not Found"}, None)
         m = re.fullmatch(r"/contents/(.+)", rest)
         if m:
             text = self.files_at(q.get("ref", [""])[0]).get(unquote(m.group(1)))

@@ -105,6 +105,13 @@ class Repo:
             raise GitHubError("GET check-runs: more than one page")
         return runs
 
+    def check_suite(self, suite_id: int) -> dict:
+        """A check suite: its App, head SHA and head branch (the Checks read permission)."""
+        data = self._get(f"/check-suites/{int(suite_id)}").json()
+        if not isinstance(data, dict):
+            raise GitHubError("GET check-suites: not an object")
+        return data
+
     def text_at(self, path: str, ref: str) -> str | None:
         """The text of a file at a commit, or None when it is not there or is not UTF-8 text."""
         if not path or path.startswith("/") or ".." in path.split("/"):

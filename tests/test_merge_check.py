@@ -27,6 +27,8 @@ from support.cases import MERGE_ANSWER, PRIVACY_TERM, MergeCheckCase
 HAS_YAML = importlib.util.find_spec("yaml") is not None
 HAS_STRANDS = importlib.util.find_spec("strands") is not None
 HAS_BETTERLEAKS = shutil.which(os.environ.get("BETTERLEAKS") or scan.BETTERLEAKS) is not None
+NAME = fm.REPO.split("/", 1)[1]
+KEY = agent.prompt_key(NAME)
 
 
 def answer(**flags) -> str:
@@ -81,7 +83,7 @@ class ModelTier(Base):
         self.assertEqual(len(ask.texts), 1)
         check, g = self.gh.check_posts()[-1], self.last_gate()
         self.assertEqual(check["conclusion"], "success")
-        self.assertEqual(check["external_id"], "flags:00000")
+        self.assertEqual(check["external_id"], f"flags:00000:{KEY}")
         self.assertEqual(g["conclusion"], "success")
         self.assertEqual(g["head_sha"], fm.HEAD)
         # The green gate names the Merge check run that made it (threat 12).
@@ -138,7 +140,7 @@ class ModelTier(Base):
                 head, _ = self.run_once(Ask(reply))
                 self.assertEqual(head["gate"], "action_required")
                 self.assertIn("rule 7", head["reason"])
-                self.assertEqual(self.gh.check_posts()[-1]["external_id"], "flags:error")
+                self.assertEqual(self.gh.check_posts()[-1]["external_id"], f"flags:error:{KEY}")
 
     def test_a_failed_call_goes_to_the_owner_and_is_not_retried(self):
         head, _ = self.run_once(Ask(error=TimeoutError()))
@@ -196,7 +198,7 @@ class Rules(Base):
         self.assertEqual(head["gate"], "action_required")
         self.assertIn("docs/AGENTS.md", self.last_gate()["output"]["summary"])
         self.assertEqual(ask.texts, [])
-        self.assertEqual(self.gh.check_posts()[-1]["external_id"], "flags:none")
+        self.assertEqual(self.gh.check_posts()[-1]["external_id"], f"flags:none:{KEY}")
 
     def test_rule_4_a_head_that_changes_the_tier_file_goes_to_the_owner(self):
         self.gh.files = [fm.file_entry(".github/merge-tiers.toml", "@@ -1 +1 @@\n-[hard]\n+[hard]")]
@@ -539,6 +541,47 @@ class ClassList(Base):
         self.assertEqual(head["gate"], "action_required")
         self.assertIn("adds the Flux Kustomization flux-system/app-b-renamed", head["reason"])
 
+    def test_the_build_success_run_must_come_from_the_head_branch_and_sha(self):
+        self.removed()
+        suite = self.gh.suites[fm.SUITE]
+        doubts = {
+            "is in a check suite of another branch": {"head_branch": "main"},
+            "is in a check suite of another branch than": {"head_branch": None},
+            "is in a check suite of another commit": {"head_sha": "d4" * 20},
+            "is in a check suite of another App": {"app": {"id": 501, "slug": "example-agent"}},
+            "is in a check suite of another App than": {"app": {"id": 15368, "slug": "other"}},
+        }
+        for words, change in doubts.items():
+            with self.subTest(words, change=change):
+                self.gh.posted.clear()
+                self.gh.suites[fm.SUITE] = suite | change
+                head, _ = self.run_once()
+                self.assertEqual(head["gate"], "action_required")
+                self.assertIn(f"the Build Success run {words}", head["reason"])
+        self.gh.posted.clear()
+        self.gh.suites[fm.SUITE] = suite
+        self.assertEqual(self.run_once()[0]["gate"], "success")
+
+    def test_a_build_success_run_with_no_check_suite_fails_the_proof(self):
+        self.removed()
+        bare = {k: v for k, v in self.gh.checks[0].items() if k != "check_suite"}
+        for run in (bare, self.gh.checks[0] | {"check_suite": {}}):
+            with self.subTest(run=run.get("check_suite")):
+                self.gh.posted.clear()
+                self.gh.checks = [run]
+                head, _ = self.run_once()
+                self.assertEqual(head["gate"], "action_required")
+                self.assertIn("the Build Success run names no check suite", head["reason"])
+
+    def test_a_check_suite_that_can_not_be_read_goes_to_the_owner(self):
+        self.removed()
+        self.gh.suites.clear()
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("rule 3", head["reason"])
+        self.assertEqual(ask.texts, [])
+        self.assertEqual(self.last_gate()["external_id"], "fp:retry")
+
     def test_a_tarball_that_does_not_read_fails_the_proof_and_not_the_run(self):
         self.removed()
         self.gh.tarball = lambda files: b"not a tarball"
@@ -787,12 +830,12 @@ class KeptAnswer(Base):
         self.assertIn("the Merge check run could not be posted", head["reason"])
         self.assertIn("error", head)
         self.assertEqual(self.gh.check_posts(), [])
-        self.assertEqual(self.last_gate()["external_id"], "fp:retry:flags:00000")
+        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:00000:{KEY}")
         head, ask = self.run_once()
         self.assertEqual(ask.texts, [])
         self.assertEqual(head["gate"], "success", head)
         [check] = self.gh.check_posts()
-        self.assertEqual((check["external_id"], check["conclusion"]), ("flags:00000", "success"))
+        self.assertEqual((check["external_id"], check["conclusion"]), (f"flags:00000:{KEY}", "success"))
         self.assertIn(check["html_url"], self.last_gate()["output"]["summary"])
         self.assertEqual(self.run_once()[0]["result"], "unchanged")
 
@@ -807,7 +850,7 @@ class KeptAnswer(Base):
         self.gh.fail_check_posts = 1
         self.run_once(Ask(answer(deletes_data=True)))
         code = gate.flags_code({name: name == "deletes_data" for name in gate.FLAGS})
-        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:{code}")
+        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:{code}:{KEY}")
         head, ask = self.run_once()
         self.assertEqual(ask.texts, [])
         self.assertEqual(head["gate"], "action_required")
@@ -817,11 +860,11 @@ class KeptAnswer(Base):
     def test_a_kept_failed_call_is_not_retried(self):
         self.gh.fail_check_posts = 1
         self.run_once(Ask(error=RuntimeError("the gateway is down")))
-        self.assertEqual(self.last_gate()["external_id"], "fp:retry:flags:error")
+        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:error:{KEY}")
         head, ask = self.run_once()
         self.assertEqual(ask.texts, [])
         self.assertIn("rule 7: the model call of this head failed", head["reason"])
-        self.assertEqual(self.gh.check_posts()[-1]["external_id"], "flags:error")
+        self.assertEqual(self.gh.check_posts()[-1]["external_id"], f"flags:error:{KEY}")
 
     def test_the_run_ends_as_failed_after_the_gate_is_posted(self):
         self.gh.fail_check_posts = 1
@@ -829,6 +872,103 @@ class KeptAnswer(Base):
             with self.assertRaisesRegex(RuntimeError, r"1 head\(s\) had an error: .*#7 \(the post of the Merge check"):
                 asyncio.run(merge_check.invoke({"repos": [fm.REPO]}))
         self.assertEqual(len(self.gh.gates()), 1)
+
+
+class PromptKey(Base):
+    """An answer counts only under the prompt it was made under: a new prompt asks again."""
+
+    def other_prompt(self):
+        return mock.patch.object(agent.prompt, "text", lambda name: f"Another prompt of the merge check of {name}.")
+
+    def test_a_new_prompt_asks_the_model_again_for_an_open_head(self):
+        head, ask = self.run_once()
+        self.assertEqual((head["gate"], len(ask.texts)), ("success", 1))
+        self.assertEqual(self.gh.check_posts()[-1]["external_id"], f"flags:00000:{KEY}")
+        with self.other_prompt():
+            other = agent.prompt_key(NAME)
+            head, ask = self.run_once()
+            self.assertNotEqual(other, KEY)
+            self.assertEqual((head["gate"], len(ask.texts)), ("success", 1))
+            self.assertTrue(ask.texts[0].startswith("Another prompt"))
+            self.assertEqual(self.gh.check_posts()[-1]["external_id"], f"flags:00000:{other}")
+            head, ask = self.run_once()
+            self.assertEqual((head["result"], ask.texts), ("unchanged", []))
+
+    def test_the_same_prompt_keeps_the_answer_when_main_changes(self):
+        self.run_once()
+        self.gh.main = self.gh.main | {".betterleaks.toml": fm.BETTERLEAKS_CONFIG + "# changed\n"}
+        head, ask = self.run_once()
+        self.assertEqual((head["result"], ask.texts), ("success", []))
+
+    def test_a_kept_answer_of_another_prompt_asks_again(self):
+        self.gh.fail_check_posts = 1
+        self.run_once()
+        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:00000:{KEY}")
+        with self.other_prompt():
+            head, ask = self.run_once()
+        self.assertEqual((head["gate"], len(ask.texts)), ("success", 1))
+
+    def test_an_answer_id_with_no_prompt_key_does_not_count(self):
+        self.gh.checks.append(
+            {
+                "id": 5,
+                "name": "Merge check",
+                "status": "completed",
+                "conclusion": "success",
+                "external_id": "flags:00000",
+                "completed_at": "2026-12-07T11:00:00Z",
+                "app": {"id": fm.APP_ID},
+            }
+        )
+        head, ask = self.run_once()
+        self.assertEqual((head["gate"], len(ask.texts)), ("success", 1))
+
+
+class MainRecord(Base):
+    """Each Merge gate run records the main inputs it was decided on, for the write guard."""
+
+    def record(self, run: dict) -> dict:
+        data = json.loads(run["output"]["text"])
+        self.assertRegex(data.pop("decided_at"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        return data
+
+    def expected(self) -> dict:
+        script = "kubernetes/apps/flux-system/admission/classlist.py"
+        return {
+            "format": "merge-check/main-inputs/v1",
+            "branch": "main",
+            "files": {p: fm.blob_sha(self.gh.main[p]) for p in (tiers.PATH, ".betterleaks.toml", script)},
+            "code_version": agent.CODE_VERSION,
+            "prompt_sha256": agent.prompt_sha(NAME),
+        }
+
+    def test_each_gate_records_the_main_inputs_it_was_decided_on(self):
+        self.gh.fail_check_posts = 1
+        self.run_once()
+        self.run_once()
+        gates = self.gh.gates()
+        self.assertEqual([g["conclusion"] for g in gates], ["action_required", "success"])
+        for g in gates:
+            self.assertEqual(self.record(g), self.expected())
+        text = gates[-1]["output"]["text"]
+        self.assertEqual(text, json.dumps(json.loads(text), sort_keys=True, separators=(",", ":")))
+        self.assertNotIn(PRIVACY_TERM, text)
+
+    def test_a_change_on_main_is_in_the_record_of_the_next_gate(self):
+        self.run_once()
+        hard = fm.TIERS.replace('  ".github/",', f'  ".github/",\n  "{fm.PATH}",')
+        self.gh.main = self.gh.main | {tiers.PATH: hard}
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        self.assertEqual(self.record(self.last_gate())["files"][tiers.PATH], fm.blob_sha(hard))
+        self.assertEqual(self.record(self.last_gate()), self.expected())
+
+    def test_a_missing_tier_file_is_null_in_the_record(self):
+        del self.gh.main[tiers.PATH]
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        files = self.record(self.last_gate())["files"]
+        self.assertEqual(files, {tiers.PATH: None, ".betterleaks.toml": fm.blob_sha(fm.BETTERLEAKS_CONFIG)})
 
 
 class Units(unittest.TestCase):
