@@ -94,6 +94,14 @@ def workflow_run(**extra) -> dict:
         "conclusion": "success",
         "repository": {"full_name": REPO},
         "head_repository": {"full_name": REPO},
+        "created_at": "2026-12-07T08:05:00Z",
+        "pull_requests": [
+            {
+                "number": NUMBER,
+                "head": {"ref": "fix/example-chart", "sha": HEAD},
+                "base": {"ref": "main", "sha": BASE},
+            },
+        ],
     }
     return run | extra
 
@@ -125,6 +133,7 @@ class FakeMergeGitHub:
         self.pull = {
             "number": NUMBER,
             "state": "open",
+            "created_at": "2026-12-07T07:00:00Z",
             "draft": False,
             "title": "fix(helm): update example-chart to 1.5.0",
             "body": f"The chart moves to 1.5.0. {BODY_MARKER}",
@@ -173,6 +182,8 @@ class FakeMergeGitHub:
         self.on_pin = None
         # A second open pull request of the agent, with the same files: set by second_pull().
         self.second: dict | None = None
+        # Closed pull requests of the repository: listed only with state=all.
+        self.closed: list[dict] = []
         self.posted: list[dict] = []
         # The number of the next posts of a Merge check run that answer 422.
         self.fail_check_posts = 0
@@ -281,8 +292,21 @@ class FakeMergeGitHub:
             return 404, {"message": "Not Found"}, None
         if rest in self.broken:
             return 502, {"message": "Bad Gateway"}, None
+        if rest == "/pulls" and "head" in q and "/pulls?head" in self.broken:
+            return 502, {"message": "Bad Gateway"}, None
         if rest == "/pulls":
             pulls = [self.pull, *([self.second] if self.second else []), *self.others]
+            if q.get("state", ["open"])[0] == "all":
+                pulls += self.closed
+            if "head" in q:
+                # As GitHub: head=<owner>:<branch>, the branch of a repository of that owner.
+                owner, _, ref = q["head"][0].partition(":")
+                pulls = [
+                    p
+                    for p in pulls
+                    if p["head"].get("ref") == ref
+                    and ((p["head"].get("repo") or {}).get("full_name") or "").split("/")[0] == owner
+                ]
             return 200, (pulls if first else []), None
         numbers = "|".join(str(p["number"]) for p in (self.pull, self.second) if p)
         m = re.fullmatch(rf"/(?:pulls|issues)/({numbers})/(files|commits|comments|events)", rest)

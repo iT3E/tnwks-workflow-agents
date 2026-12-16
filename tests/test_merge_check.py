@@ -600,6 +600,9 @@ class ClassList(Base):
         self.assertTrue(any(p.startswith(runs) for p in paths), paths)
         jobs = f"/repos/{fm.REPO}/actions/runs/{fm.RUN_ID}/jobs?filter=latest"
         self.assertTrue(any(p.startswith(jobs) for p in paths), paths)
+        branch = f"/repos/{fm.REPO}/pulls?state=all&head=" + fm.REPO.split("/")[0] + "%3Afix%2Fexample-chart"
+        self.assertTrue(any(p.startswith(branch) for p in paths), paths)
+        self.assertIn(f"/repos/{fm.REPO}/issues/{fm.NUMBER}/events?per_page=100&page=1", paths)
         self.gh.posted.clear()
         self.gh.workflow_runs = [fm.workflow_run(path=f"{fm.WORKFLOW}@refs/heads/fix/example-chart", event="push")]
         self.assertEqual(self.run_once()[0]["gate"], "success")
@@ -667,6 +670,103 @@ class ClassList(Base):
         self.removed()
         self.gh.jobs = {fm.RUN_ID: [fm.job(run_id=fm.RUN_ID + 1)]}
         self.held(f"is not a job of a run of {fm.WORKFLOW} for the head")
+
+    def other_pull(self) -> dict:
+        # The same head branch, opened by someone else into another base.
+        other = json.loads(json.dumps(self.gh.pull)) | {"number": fm.NUMBER + 5}
+        other["user"] = {"login": "someone", "id": 77, "type": "User"}
+        other["base"]["ref"] = "x"
+        return other
+
+    def test_another_pull_request_of_the_head_branch_fails_the_proof(self):
+        # A pull_request run of it ran the workflow file of the merge into ITS base.
+        self.removed()
+        words = "can not be checked: another pull request, open or closed, has the head branch"
+        for state in ("open", "closed"):
+            with self.subTest(state):
+                self.gh.posted.clear()
+                listing = self.gh.others if state == "open" else self.gh.closed
+                listing.append(self.other_pull() | {"state": state})
+                self.held(words)
+                listing.pop()
+        with self.subTest("not listed"), mock.patch("agents.merge_check.github.Repo.branch_pulls", return_value=[]):
+            self.gh.posted.clear()
+            self.held("can not be checked: GitHub lists no pull request of the head branch")
+        # A closed pull request of another branch does not count.
+        self.gh.posted.clear()
+        other = self.other_pull() | {"state": "closed"}
+        other["head"]["ref"] = "fix/other"
+        self.gh.closed.append(other)
+        self.assertEqual(self.run_once()[0]["gate"], "success")
+
+    def test_a_run_made_before_the_last_change_of_the_base_fails_the_proof(self):
+        self.removed()
+        for event in ("base_ref_changed", "automatic_base_change_succeeded"):
+            with self.subTest(event):
+                self.gh.posted.clear()
+                self.gh.events = [{"event": event, "created_at": "2026-12-07T08:30:00Z"}]
+                self.held("is a job of a workflow run made before the last change of the base branch")
+        self.gh.posted.clear()
+        self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T08:00:00Z"}]
+        self.assertEqual(self.run_once()[0]["gate"], "success")
+        # A push run uses the workflow file of the head commit, not of a base.
+        self.gh.posted.clear()
+        self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T08:30:00Z"}]
+        self.gh.workflow_runs = [fm.workflow_run(event="push")]
+        self.assertEqual(self.run_once()[0]["gate"], "success")
+
+    def test_a_run_made_before_the_pull_request_was_opened_fails_the_proof(self):
+        self.removed()
+        for stamp in ("2026-12-07T06:59:59Z", "2026-12-07T07:00:00Z"):
+            with self.subTest(stamp):
+                self.gh.posted.clear()
+                self.gh.workflow_runs = [fm.workflow_run(created_at=stamp)]
+                self.held("is a job of a workflow run made before the pull request was opened")
+        for stamp in (None, "not a time"):
+            with self.subTest(stamp):
+                self.gh.posted.clear()
+                self.gh.workflow_runs = [fm.workflow_run(created_at=stamp)]
+                self.held("is a job of a workflow run that can not be placed in time")
+        with self.subTest("no created_at on the pull request"):
+            self.gh.posted.clear()
+            self.gh.workflow_runs = [fm.workflow_run()]
+            del self.gh.pull["created_at"]
+            self.held("is a job of a workflow run that can not be placed in time")
+
+    def test_a_run_listed_for_another_pull_request_or_base_fails_the_proof(self):
+        self.removed()
+        listed = fm.workflow_run()["pull_requests"][0]
+        cases = [
+            ([listed | {"number": fm.NUMBER + 5}], "listed for another pull request"),
+            ([listed, listed | {"number": fm.NUMBER + 5}], "listed for another pull request"),
+            (["7"], "listed for another pull request"),
+            ([listed | {"base": {"ref": "x", "sha": fm.BASE}}], "listed for another base branch"),
+            ([listed | {"base": None}], "listed for another base branch"),
+            ({"number": fm.NUMBER}, "with a bad list of pull requests"),
+        ]
+        for value, words in cases:
+            with self.subTest(value=value):
+                self.gh.posted.clear()
+                self.gh.workflow_runs = [fm.workflow_run(pull_requests=value)]
+                self.held(f"is a job of a workflow run {words}")
+        for value in ([], None):
+            with self.subTest(value=value):
+                # GitHub may list no pull request for a run.
+                self.gh.posted.clear()
+                self.gh.workflow_runs = [fm.workflow_run(pull_requests=value)]
+                self.assertEqual(self.run_once()[0]["gate"], "success")
+
+    def test_an_error_of_the_pulls_or_events_api_goes_to_the_owner_with_retry(self):
+        self.removed()
+        for path in ("/pulls?head", f"/issues/{fm.NUMBER}/events"):
+            with self.subTest(path):
+                self.gh.posted.clear()
+                self.gh.broken = {path}
+                head, ask = self.run_once()
+                self.assertEqual(head["gate"], "action_required")
+                self.assertIn("rule 3", head["reason"])
+                self.assertEqual(ask.texts, [])
+                self.assertEqual(self.last_gate()["external_id"], "fp:retry")
 
     def test_an_error_of_the_actions_api_goes_to_the_owner_with_retry(self):
         self.removed()
@@ -742,6 +842,14 @@ class MainInputs(Base):
                 head, ask = self.run_once()
                 self.assertEqual(head["result"], "success", head)
                 self.assertEqual(ask.texts, [])
+        self.assertEqual(self.run_once()[0]["result"], "unchanged")
+
+    def test_a_new_ci_workflow_on_main_decides_again_with_no_second_call(self):
+        self.run_once()
+        self.gh.main = self.gh.main | {fm.WORKFLOW: self.gh.main[fm.WORKFLOW] + "# changed\n"}
+        head, ask = self.run_once()
+        self.assertEqual(head["result"], "success", head)
+        self.assertEqual(ask.texts, [])
         self.assertEqual(self.run_once()[0]["result"], "unchanged")
 
     def test_a_new_version_of_the_code_decides_again(self):
@@ -1122,7 +1230,7 @@ class MainRecord(Base):
             "format": "merge-check/main-inputs/v1",
             "branch": "main",
             "main_sha": self.gh.main_sha(),
-            "files": {p: fm.blob_sha(self.gh.main[p]) for p in (tiers.PATH, ".betterleaks.toml", script)},
+            "files": {p: fm.blob_sha(self.gh.main[p]) for p in (tiers.PATH, ".betterleaks.toml", script, fm.WORKFLOW)},
             "code_version": agent.CODE_VERSION,
             "prompt_sha256": agent.prompt_sha(NAME),
         }

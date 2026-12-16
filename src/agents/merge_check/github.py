@@ -9,6 +9,7 @@ provider github-merge-check allows:
 
     GET  /repos/{owner}/{repo}
     GET  /repos/{owner}/{repo}/pulls?state=open
+    GET  /repos/{owner}/{repo}/pulls?state=all&head={owner}:{branch}
     GET  /repos/{owner}/{repo}/pulls/{number}/files
     GET  /repos/{owner}/{repo}/pulls/{number}/commits
     GET  /repos/{owner}/{repo}/issues/{number}/comments
@@ -87,6 +88,14 @@ class Repo:
 
     def open_pulls(self) -> list[dict]:
         return self._pages("/pulls", {"state": "open"})
+
+    def branch_pulls(self, owner: str, branch: str) -> list[dict]:
+        """The pull requests, open or closed, whose head is the branch of the owner. One page: a second
+        entry fails proof 3 anyway, so a full page needs no next one."""
+        data = self._get("/pulls", params={"state": "all", "head": f"{owner}:{branch}", "per_page": 100}).json()
+        if not isinstance(data, list):
+            raise GitHubError("GET pulls: not a list")
+        return data
 
     def files(self, number: int) -> list[dict]:
         return self._pages(f"/pulls/{number}/files")

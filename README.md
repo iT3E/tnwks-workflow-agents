@@ -356,7 +356,8 @@ of the head. When the last `Merge gate` run of the reviewer App on the head
 was made from the same inputs (a fingerprint in its `external_id`), the run
 goes on. The inputs are those of the pull request (head, base, draft state,
 title, body, comments, check runs of other Apps), the blobs on the default
-branch of the tier file, the betterleaks config and each exception script,
+branch of the tier file, the betterleaks config, each exception script and
+the workflow file of `build_success_workflow`,
 a hash of the code of the agent, and a hash of the privacy terms (never the
 terms). So a change of one of them decides each open head again. Else it applies these rules
 from the top; the first that matches decides:
@@ -425,11 +426,22 @@ SHA (`GET actions/workflows/<file>/runs?head_sha=<sha>`), then the jobs of each
 (`GET actions/runs/<id>/jobs?filter=latest`). That workflow run must run the
 file (its `path`, without a `@<ref>` suffix), be for the head SHA and the head
 branch, run in this repository (not a fork), have the event `pull_request` or
-`push`, and have ended in success. A run with no check suite, in a suite of
+`push`, and have ended in success. When the workflow run lists pull requests,
+each must be this pull request with its current base branch. A `pull_request`
+run runs the workflow file of the merge into the base of its own pull
+request, so two more rules hold. No other pull request of the repository,
+open or closed, may have the head branch (`GET pulls?state=all&head=<owner>:<branch>`;
+one page is enough, as a second entry fails the proof). And a `pull_request`
+run counts only when it was made (`created_at`) after the pull request was
+opened and after its last change of base (`base_ref_changed` or
+`automatic_base_change_succeeded` in `GET issues/<number>/events`). A change
+of base starts no run, so after one the head stays with the owner until a new
+push (or closing and reopening) starts a run. A run with no check suite, in a suite of
 another App, commit or branch, or that is not a job of such a workflow run,
 fails the proof: another workflow can post a run named `Build Success` with
 the token of GitHub Actions, in the same check suite. An error of the Actions
-API sends the head to the owner (rule 3), and the next run tries again. A
+API, or of the reads of the pull requests of the head branch or of the events,
+sends the head to the owner (rule 3), and the next run tries again. A
 head that adds a
 Flux Kustomization stays with the owner.
 
@@ -473,7 +485,7 @@ Each `Merge gate` run records the inputs of the default branch that it was
 decided on, as one JSON line in its `output.text` (sorted keys):
 
 ```json
-{"branch":"main","code_version":"<16 hex>","decided_at":"2026-12-16T05:01:00Z","files":{".betterleaks.toml":"<blob>",".github/merge-tiers.toml":"<blob>","<script>":"<blob>"},"format":"merge-check/main-inputs/v1","main_sha":"<40 hex>","prompt_sha256":"<64 hex>","read_at":"2026-12-16T05:00:00Z"}
+{"branch":"main","code_version":"<16 hex>","decided_at":"2026-12-16T05:01:00Z","files":{".betterleaks.toml":"<blob>",".github/merge-tiers.toml":"<blob>",".github/workflows/build.yaml":"<blob>","<script>":"<blob>"},"format":"merge-check/main-inputs/v1","main_sha":"<40 hex>","prompt_sha256":"<64 hex>","read_at":"2026-12-16T05:00:00Z"}
 ```
 
 | Key | Value |
@@ -482,12 +494,13 @@ decided on, as one JSON line in its `output.text` (sorted keys):
 | `branch` | The default branch |
 | `main_sha` | The commit of the default branch for the run: the run resolves the branch once and reads each input of the default branch at that commit |
 | `read_at` | When the run resolved `main_sha`, UTC |
-| `files` | The blob SHA at `main_sha` of the tier file, the betterleaks config and each exception `script` of the tier file; `null` for a file that is not there |
+| `files` | The blob SHA at `main_sha` of the tier file, the betterleaks config, each exception `script` of the tier file and the `build_success_workflow` file (when the tier file names a file of `.github/workflows/`); `null` for a file that is not there |
 | `code_version` | A hash of the code of the agent |
 | `prompt_sha256` | The SHA-256 of the prompt of the repository |
 | `decided_at` | When the run posted the gate, UTC. It can be minutes after `read_at` when the run asks the model for several heads |
 
-`main_sha` and `read_at` were added to v1 after its first version. The change
+`main_sha` and `read_at`, and the `build_success_workflow` file in `files`,
+were added to v1 after its first version. The change
 is additive, so the format stays v1: a reader takes the keys it knows and
 ignores the others.
 
