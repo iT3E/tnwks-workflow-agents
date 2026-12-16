@@ -358,6 +358,14 @@ class NumberKeys(Base):
         self.gh.files = [fm.file_entry(self.path, "@@ -1 +1 @@\n-1\n+2")]
         return self.run_once()
 
+    def test_an_integer_too_large_for_a_float_fails_the_proof_and_not_the_run(self):
+        head, ask = self.change(lambda d: d["tools"]["codeMode"].update(timeoutMs=10**400))
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("rule 4: the hard tier", head["reason"])
+        self.assertIn("number keys", head["reason"])
+        self.assertNotIn("error", head)
+        self.assertEqual(ask.texts, [])
+
     def test_a_number_limit_goes_to_the_model(self):
         head, ask = self.change(lambda d: d["tools"]["codeMode"].update(timeoutMs=60000))
         self.assertEqual(head["gate"], "success")
@@ -720,6 +728,109 @@ class OneHeadFails(Base):
         self.assertEqual(len(self.gh.gates()), 2)
 
 
+class ScanBeforeReuse(Base):
+    """A stored model answer counts only after the scan of rule 6 runs again on the diff."""
+
+    def test_a_new_privacy_term_holds_a_head_that_has_an_answer(self):
+        head, ask = self.run_once()
+        self.assertEqual((head["gate"], len(ask.texts)), ("success", 1))
+        with mock.patch.dict(os.environ, {"PRIVACY_TERMS": f"{PRIVACY_TERM}\nhelmrelease\n"}):
+            head, ask = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("rule 6: the scan found a privacy term", head["reason"])
+        self.assertEqual(ask.texts, [])
+        self.assertEqual(len(self.gh.check_posts()), 1)
+        head, ask = self.run_once()
+        self.assertEqual((head["result"], head["gate"]), ("success", "success"))
+        self.assertEqual(ask.texts, [])
+
+    def test_a_new_list_of_terms_decides_each_head_again_and_keeps_no_term(self):
+        self.run_once()
+        with mock.patch.dict(os.environ, {"PRIVACY_TERMS": f"{PRIVACY_TERM}\nanother-term\n"}):
+            head, ask = self.run_once()
+        self.assertEqual(head["result"], "success")
+        self.assertEqual(ask.texts, [])
+        for run in self.gh.posted:
+            self.assertNotIn("another-term", json.dumps(run))
+
+    def test_a_new_betterleaks_rule_holds_a_head_that_has_an_answer(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        fake = os.path.join(tmp, "betterleaks")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write(
+                "#!/bin/sh\n"
+                'while [ $# -gt 0 ]; do [ "$1" = --config ] && grep -q new-rule "$2" && exit 1; shift; done\n'
+                "exit 0\n"
+            )
+        os.chmod(fake, 0o755)
+        with mock.patch.dict(os.environ, {"BETTERLEAKS": fake}):
+            head, ask = self.run_once()
+            self.assertEqual((head["gate"], len(ask.texts)), ("success", 1))
+            self.gh.main = self.gh.main | {".betterleaks.toml": fm.BETTERLEAKS_CONFIG + "# new-rule\n"}
+            head, ask = self.run_once()
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("rule 6: the scan found a secret", head["reason"])
+        self.assertEqual(ask.texts, [])
+        self.assertEqual(len(self.gh.check_posts()), 1)
+
+
+class KeptAnswer(Base):
+    """The model answered, but the post of the Merge check run failed: the Merge gate run keeps
+    the answer, and the next run posts the Merge check run from it with no new model call."""
+
+    def test_the_next_run_posts_the_kept_answer_with_no_new_call(self):
+        self.gh.fail_check_posts = 1
+        head, ask = self.run_once()
+        self.assertEqual(len(ask.texts), 1)
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("the Merge check run could not be posted", head["reason"])
+        self.assertIn("error", head)
+        self.assertEqual(self.gh.check_posts(), [])
+        self.assertEqual(self.last_gate()["external_id"], "fp:retry:flags:00000")
+        head, ask = self.run_once()
+        self.assertEqual(ask.texts, [])
+        self.assertEqual(head["gate"], "success", head)
+        [check] = self.gh.check_posts()
+        self.assertEqual((check["external_id"], check["conclusion"]), ("flags:00000", "success"))
+        self.assertIn(check["html_url"], self.last_gate()["output"]["summary"])
+        self.assertEqual(self.run_once()[0]["result"], "unchanged")
+
+    def test_a_post_that_keeps_failing_never_asks_the_model_again(self):
+        self.gh.fail_check_posts = 3
+        calls = sum(len(self.run_once()[1].texts) for _ in range(4))
+        self.assertEqual(calls, 1)
+        self.assertEqual(self.last_gate()["conclusion"], "success")
+        self.assertEqual(len(self.gh.check_posts()), 1)
+
+    def test_a_kept_flag_still_sends_the_head_to_the_owner(self):
+        self.gh.fail_check_posts = 1
+        self.run_once(Ask(answer(deletes_data=True)))
+        code = gate.flags_code({name: name == "deletes_data" for name in gate.FLAGS})
+        self.assertEqual(self.last_gate()["external_id"], f"fp:retry:flags:{code}")
+        head, ask = self.run_once()
+        self.assertEqual(ask.texts, [])
+        self.assertEqual(head["gate"], "action_required")
+        self.assertIn("deletes_data", head["reason"])
+        self.assertEqual(self.gh.check_posts()[-1]["conclusion"], "neutral")
+
+    def test_a_kept_failed_call_is_not_retried(self):
+        self.gh.fail_check_posts = 1
+        self.run_once(Ask(error=RuntimeError("the gateway is down")))
+        self.assertEqual(self.last_gate()["external_id"], "fp:retry:flags:error")
+        head, ask = self.run_once()
+        self.assertEqual(ask.texts, [])
+        self.assertIn("rule 7: the model call of this head failed", head["reason"])
+        self.assertEqual(self.gh.check_posts()[-1]["external_id"], "flags:error")
+
+    def test_the_run_ends_as_failed_after_the_gate_is_posted(self):
+        self.gh.fail_check_posts = 1
+        with mock.patch.object(agent.model, "ask", Ask()):
+            with self.assertRaisesRegex(RuntimeError, r"1 head\(s\) had an error: .*#7 \(the post of the Merge check"):
+                asyncio.run(merge_check.invoke({"repos": [fm.REPO]}))
+        self.assertEqual(len(self.gh.gates()), 1)
+
+
 class Units(unittest.TestCase):
     def test_path_patterns(self):
         self.assertTrue(tiers.matches(".github/", ".github/workflows/x.yaml"))
@@ -779,10 +890,12 @@ class Units(unittest.TestCase):
                 self.assertNotEqual(proofs.outside_blocks(text), proofs.outside_blocks(changed))
 
     def test_a_number_limit_is_a_finite_number(self):
-        for value in ("1e999", "-1e999", "NaN", "Infinity", "-Infinity"):
+        too_large = ("1" + "0" * 400, "-" + "9" * 401, "1" + "0" * 5000)
+        for value in ("1e999", "-1e999", "NaN", "Infinity", "-Infinity", *too_large):
             with self.subTest(value):
                 head = fm.AGENT_CONFIG.replace("30000", value)
                 self.assertEqual(proofs.number_keys(fm.AGENT_CONFIG, head).status, proofs.FAIL)
+        self.assertFalse(proofs._is_number(10**400))
         finite = fm.AGENT_CONFIG.replace("30000", "1.5e4")
         self.assertEqual(proofs.number_keys(fm.AGENT_CONFIG, finite).status, proofs.PASS)
 

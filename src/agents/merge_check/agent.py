@@ -64,6 +64,8 @@ REQUIRED = (
 )
 MAX_DIFF = 60_000
 MAX_FILES = 100
+# A Merge gate run that keeps a model answer whose Merge check run could not be posted.
+KEPT = re.compile(r"fp:retry:flags:([01]{5}|error)")
 # A line break or other control character in a path could add lines of its own to the block of the model.
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 BETTERLEAKS_CONFIG = ".betterleaks.toml"
@@ -185,7 +187,10 @@ class Run:
         self.owner_id = int(os.environ["MERGE_CHECK_OWNER_ID"])
         self.app_id = int(os.environ["MERGE_CHECK_APP_ID"])
         self.apps = csv("MERGE_CHECK_AGENT_APPS")
-        self.terms = scan.patterns(scan.read_terms(os.environ["PRIVACY_TERMS"]))
+        terms = scan.read_terms(os.environ["PRIVACY_TERMS"])
+        self.terms = scan.patterns(terms)
+        # A hash of the terms, never the terms: a new list decides each open head again (rule 6).
+        self.terms_hash = hashlib.sha256("\n".join(sorted(terms)).encode()).hexdigest()
         self._main: dict = {}
 
     # ---- the default branch, read once for each repository and run
@@ -198,10 +203,11 @@ class Run:
         return self._main["tree"]
 
     def main_inputs(self, branch: str) -> list:
-        """What the gate of each head reads from the default branch, by blob: the tier file, the
-        betterleaks config and the script of each exception; and the version of this code. When one
-        of them changes, each open head is decided again. A model answer for a head still counts, as
-        the model never sees them."""
+        """What the gate of each head reads besides the pull request: by blob on the default branch,
+        the tier file, the betterleaks config and the script of each exception; the version of this
+        code; and a hash of the privacy terms. When one of them changes, each open head is decided
+        again. A model answer for a head still counts, once the scan of rule 6 has run again on its
+        diff."""
         if "inputs" not in self._main:
             tree = self.main_tree(branch)
             paths = [tiers.PATH, BETTERLEAKS_CONFIG]
@@ -210,7 +216,7 @@ class Run:
             except tiers.TierError:
                 pass
             blobs = [[p, (tree.get(p) or {}).get("sha")] for p in paths]
-            self._main["inputs"] = [CODE_VERSION, blobs]
+            self._main["inputs"] = [CODE_VERSION, self.terms_hash, blobs]
         return self._main["inputs"]
 
     def tier_file(self, branch: str) -> tiers.Tiers:
@@ -247,6 +253,12 @@ class Run:
         if last and last.get("external_id") == f"fp:{fp}":
             return out | {"result": "unchanged", "gate": last.get("conclusion")}
         last_check = newest(mine, CHECK)
+        kept = newest([r for r in mine if KEPT.fullmatch(r.get("external_id") or "")], GATE)
+        if kept and (last_check is None or (kept.get("id") or 0) > (last_check.get("id") or 0)):
+            # The answer of an earlier run whose Merge check run could not be posted: it counts as
+            # that run would, and its Merge check run is posted now, with no new model call.
+            code = KEPT.fullmatch(kept["external_id"]).group(1)
+            last_check = {"external_id": f"flags:{code}", "completed_at": kept.get("completed_at"), "kept": True}
         try:
             result, check = self.decide(pr, comments, others, last_check)
         except tiers.TierError as e:
@@ -265,7 +277,21 @@ class Run:
         if check is None and last_check is None:
             check = self.check_body(sha, "neutral", f"no call: {result.reason}", NO_CALL)
         if check is not None:
-            posted = self.gh.post_check_run(check)
+            try:
+                posted = self.gh.post_check_run(check)
+            except GitHubError as e:
+                code = check["external_id"].removeprefix("flags:")
+                if code == NO_CALL:
+                    raise
+                # The model answered: the Merge gate run keeps the answer, so the next run posts the
+                # Merge check run from it and asks the model no second time (4.1.4: no retry).
+                out["error"] = f"the post of the Merge check run: {e}"
+                log.warning("%s#%s %s: %s", self.gh.repo, number, sha[:7], out["error"])
+                why = f"rule 3: the Merge check run could not be posted ({e}); the next run posts it"
+                why += " from the kept answer"
+                result = Gate(ACTION, why, retry=True)
+                self.gh.post_check_run(self.gate_body(pr, result, f"fp:retry:flags:{code}"))
+                return out | {"result": result.conclusion, "gate": result.conclusion, "reason": result.reason}
             if result.record == "<check>":
                 result.record = posted.get("html_url") or f"check run {posted.get('id')}"
         self.gh.post_check_run(self.gate_body(pr, result, "fp:retry" if result.retry else f"fp:{fp}"))
@@ -409,31 +435,16 @@ class Run:
 
     def answer(self, pr: dict, files: list[dict], branch: str, last_check: dict | None, base_changed):
         sha = pr["head"]["sha"]
-        # An answer for this head that is newer than the last change of the base still counts.
-        if last_check is not None:
-            code = (last_check.get("external_id") or "").removeprefix("flags:")
-            made = gate.when(last_check.get("completed_at"))
-            changed = base_changed()
-            fresh = made is not None and (changed is None or made > changed)
-            url = last_check.get("html_url") or ""
-            if fresh and code == ERROR:
-                return Gate(ACTION, "rule 7: the model call of this head failed; a push makes a new head"), None
-            flags = gate.flags_of(code)
-            if fresh and flags is not None:
-                return gate.from_flags(flags, url), None
+        stored = self.stored_answer(sha, last_check, base_changed)
         pr_id = f"{self.gh.repo}#{pr['number']}"
         block = model_block(pr_id, files)
-        try:
-            if scan.has_term(block, self.terms):
-                why = "rule 6: the scan found a privacy term in the diff; no model call"
-                return Gate(ACTION, why), self.check_body(sha, "neutral", why, NO_CALL)
-            config = self.main_text(BETTERLEAKS_CONFIG, branch)
-            if scan.has_secret(block, config or ""):
-                why = "rule 6: the scan found a secret in the diff; no model call"
-                return Gate(ACTION, why), self.check_body(sha, "neutral", why, NO_CALL)
-        except scan.ScanError as e:
-            why = f"rule 6: the scan could not run ({e}); no model call"
-            return Gate(ACTION, why), self.check_body(sha, "neutral", why, NO_CALL)
+        # Rule 6 comes before rule 7, for a stored answer too: a new term or betterleaks rule holds it.
+        # A stored answer keeps its Merge check run, so that a later run can still use it.
+        held = self.scan_block(sha, block, branch, post=stored is None)
+        if held is not None:
+            return held
+        if stored is not None:
+            return stored
         text = prompt.text(self.gh.repo.split("/", 1)[1]) + "\n" + block
         try:
             reply = self.ask(text, NAME)
@@ -445,12 +456,50 @@ class Run:
         except ValueError as e:
             why = f"rule 7: the model answer is not valid: {e}"
             return Gate(ACTION, why), self.check_body(sha, "neutral", why, ERROR)
+        return gate.from_flags(flags, "<check>"), self.flags_check(sha, flags, f"Reason of the model: {reason}")
+
+    def stored_answer(self, sha: str, last_check: dict | None, base_changed):
+        """The result of an answer for this head that is newer than the last change of the base, or
+        None. A kept answer comes with the Merge check run to post for it."""
+        if last_check is None:
+            return None
+        code = (last_check.get("external_id") or "").removeprefix("flags:")
+        made = gate.when(last_check.get("completed_at"))
+        changed = base_changed()
+        if made is None or (changed is not None and made <= changed):
+            return None
+        kept = bool(last_check.get("kept"))
+        note = "The answer of an earlier run of this head, kept in its Merge gate run when the post of this run failed."
+        if code == ERROR:
+            why = "rule 7: the model call of this head failed; a push makes a new head"
+            return Gate(ACTION, why), (self.check_body(sha, "neutral", f"{why}. {note}", ERROR) if kept else None)
+        flags = gate.flags_of(code)
+        if flags is None:
+            return None
+        if kept:
+            return gate.from_flags(flags, "<check>"), self.flags_check(sha, flags, note)
+        return gate.from_flags(flags, last_check.get("html_url") or ""), None
+
+    def scan_block(self, sha: str, block: str, branch: str, post: bool):
+        """Rule 6 on the block of the model: a privacy term, a secret, or a scan that can not run.
+        None when the block is clean; else the gate, and a neutral Merge check run when post."""
+        try:
+            if scan.has_term(block, self.terms):
+                why = "rule 6: the scan found a privacy term in the diff; no model call"
+            elif scan.has_secret(block, self.main_text(BETTERLEAKS_CONFIG, branch) or ""):
+                why = "rule 6: the scan found a secret in the diff; no model call"
+            else:
+                return None
+        except scan.ScanError as e:
+            why = f"rule 6: the scan could not run ({e}); no model call"
+        return Gate(ACTION, why), (self.check_body(sha, "neutral", why, NO_CALL) if post else None)
+
+    def flags_check(self, sha: str, flags: dict[str, bool], note: str) -> dict:
         table = "\n".join(f"| {name} | {str(flags[name]).lower()} |" for name in gate.FLAGS)
-        summary = f"| Flag | Answer |\n| --- | --- |\n{table}\n\nReason of the model: {reason}"
+        summary = f"| Flag | Answer |\n| --- | --- |\n{table}\n\n{note}"
         raised = [name for name in gate.FLAGS if flags[name]]
         title = f"Flags: {', '.join(raised)}" if raised else "No flag"
-        check = self.check_body(sha, "neutral" if raised else "success", summary, gate.flags_code(flags), title)
-        return gate.from_flags(flags, "<check>"), check
+        return self.check_body(sha, "neutral" if raised else "success", summary, gate.flags_code(flags), title)
 
     def pulls(self) -> list[dict]:
         return [p for p in self.gh.open_pulls() if ((p.get("user") or {}).get("login") or "").lower() in self.apps]

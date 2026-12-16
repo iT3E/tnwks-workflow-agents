@@ -355,8 +355,8 @@ was made from the same inputs (a fingerprint in its `external_id`), the run
 goes on. The inputs are those of the pull request (head, base, draft state,
 title, body, comments, check runs of other Apps), the blobs on the default
 branch of the tier file, the betterleaks config and each exception script,
-and a hash of the code of the agent. So a change of one of them on the
-default branch decides each open head again. Else it applies these rules
+a hash of the code of the agent, and a hash of the privacy terms (never the
+terms). So a change of one of them decides each open head again. Else it applies these rules
 from the top; the first that matches decides:
 
 | # | When | `Merge gate` |
@@ -404,13 +404,20 @@ success: the owner command or the `Merge check` run). A head with no
 flag, an error or no call, with the flags and the reason of the model. Its
 `external_id` keeps the flags (`flags:00000`), so a later run reuses an
 answer that is newer than the last change of the base and asks the model no
-second time for one head.
+second time for one head. The scan of rule 6 runs again before a stored
+answer counts, so a new privacy term or betterleaks rule holds a head that
+already has an answer. When the post of a `Merge check` run fails after the
+model answered, the `Merge gate` run keeps the answer in its `external_id`
+(`fp:retry:flags:00000`), and the next run posts the `Merge check` run from
+it with no new model call.
 
 An error of the code on one head sends that head to the owner (rule 3, the
 type of the error and its line in the summary) and the run goes on with the
 next head and repository. The run then ends as failed, with the count of
 such heads, so the alert of the schedule fires. An error of GitHub on the
-list of pull requests or on a post fails the repository.
+list of pull requests or on a post fails the repository, but for the post of
+a `Merge check` run that holds a model answer: that head keeps the answer
+and counts as a head with an error.
 
 ## The Renovate reviewer
 

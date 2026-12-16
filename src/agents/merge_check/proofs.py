@@ -64,10 +64,14 @@ def _strict_json(text: str):
 
 
 def _is_number(value) -> bool:
-    """A finite JSON number: no NaN or Infinity, no 1e999 (which reads as infinity)."""
+    """A finite JSON number: no NaN or Infinity, no 1e999 (which reads as infinity), and no integer
+    too large for a float (math.isfinite raises OverflowError for it)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return math.isfinite(value)
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _changed(a, b, path: list[str], out: list[str]) -> None:
@@ -109,8 +113,8 @@ def number_keys(base: str | None, head: str | None) -> Proof:
         a, b = _strict_json(base), _strict_json(head)
         changed: list[str] = []
         _changed(a, b, [], changed)
-    except (ValueError, RecursionError) as e:
-        return Proof(FAIL, f"number keys: {e}")
+    except (ValueError, RecursionError, OverflowError) as e:
+        return Proof(FAIL, f"number keys: {type(e).__name__ if isinstance(e, OverflowError) else e}")
     off = sorted({p for p in changed if not _on_list(p)})
     if off:
         return Proof(FAIL, f"number keys: {', '.join(off[:5])} is not on the list of number keys")

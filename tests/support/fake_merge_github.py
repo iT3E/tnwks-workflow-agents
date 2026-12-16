@@ -128,6 +128,8 @@ class FakeMergeGitHub:
         # A second open pull request of the agent, with the same files: set by second_pull().
         self.second: dict | None = None
         self.posted: list[dict] = []
+        # The number of the next posts of a Merge check run that answer 422.
+        self.fail_check_posts = 0
         self.server = Server(self.app)
 
     def __enter__(self):
@@ -209,6 +211,9 @@ class FakeMergeGitHub:
         first = page == 1
         if method == "POST" and rest == "/check-runs":
             body = json.loads(raw)
+            if body.get("name") == "Merge check" and self.fail_check_posts:
+                self.fail_check_posts -= 1
+                return 422, {"message": "Unprocessable Entity"}, None
             n = len(self.posted) + 100
             run = body | {
                 "id": n,
