@@ -1,3 +1,0 @@
-kind: Fixed
-body: 'providers: when the reviewer App and the App of the merge check have the same App ID, the drift check compares the App with the union of the two permission lists, so the other list is no longer drift. Each token still asks for its own list only'
-time: 2026-12-17T09:01:00.000000+00:00

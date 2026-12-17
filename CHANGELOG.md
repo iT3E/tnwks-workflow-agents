@@ -3,6 +3,20 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.5.0 - 2026-12-17
+
+### Added
+
+* merge-check: the tier file takes hard.optional_paths, patterns of the hard tier that may match no file yet (a prompt file or a skills folder), while a pattern of hard.paths that matches no file stays an error
+
+### Fixed
+
+* providers: when the reviewer App and the App of the merge check have the same App ID, the drift check compares the App with the union of the two permission lists, so the other list is no longer drift. Each token still asks for its own list only
+
+### Security
+
+* The run job sends its PRIVACY_TERMS (from a Secret) in the body of the request to the sandbox as privacy_terms, and the merge check reads the terms only from there, so they are on no command line of the OpenShell CLI, in no store of the gateway and in no Sandbox record. AGENT_ENV_PRIVACY_TERMS is refused
+
 ## v0.4.0 - 2026-12-17
 
 ### Added
