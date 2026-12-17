@@ -351,6 +351,23 @@ class OwnerCommand(Base):
         self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T07:30:00Z"}]
         self.assertEqual(self.run_once()[0]["gate"], "success")
 
+    def test_a_push_of_the_head_with_no_readable_time_sends_the_head_to_the_owner(self):
+        self.gh.add_comment(f"/approve-merge {fm.HEAD}")
+        good = {"activity_type": "push", "after": fm.HEAD, "timestamp": "2026-12-07T08:00:00Z"}
+        for bad in ({"activity_type": "push", "after": fm.HEAD}, good | {"timestamp": "not a time"}):
+            with self.subTest(bad):
+                self.gh.posted.clear()
+                self.gh.activity = [good, bad]
+                head, ask = self.run_once()
+                self.assertEqual(head["gate"], "action_required", head)
+                self.assertIn("rule 3: an error in the merge check (ValueError", head["reason"])
+                self.assertEqual(ask.texts, [])
+                self.assertEqual(self.last_gate()["external_id"], "fp:retry")
+        # A push of another commit with no time is no push of the head.
+        self.gh.posted.clear()
+        self.gh.activity = [{"activity_type": "push", "after": "e5" * 20}, good]
+        self.assertEqual(self.run_once()[0]["gate"], "success")
+
     def test_a_push_voids_the_command(self):
         self.gh.add_comment(f"/approve-merge {fm.HEAD}")
         self.assertEqual(self.run_once()[0]["gate"], "success")

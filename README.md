@@ -385,9 +385,10 @@ The owner command is a comment that holds only `/approve-merge` and the full
 head SHA, by the user account `MERGE_CHECK_OWNER_ID` (type `User`, not
 through an App), newer than the push of the head (the activity of the
 branch) and than the last change of the base. A push makes a new head, so it
-voids the command. A change of base (`base_ref_changed` or
-`automatic_base_change_succeeded`) whose `created_at` is missing or can not be
-read voids it too: the head goes to the owner (rule 3, an error in the merge
+voids the command. A push of the head in the activity of the branch whose
+`timestamp` is missing or can not be read, or a change of base
+(`base_ref_changed` or `automatic_base_change_succeeded`) whose `created_at` is
+missing or can not be read, voids it too: the head goes to the owner (rule 3, an error in the merge
 check, with a retry), and the run ends as failed so the alert fires.
 
 The tier file is `.github/merge-tiers.toml` of the default branch (never of
@@ -631,4 +632,9 @@ CI from [iT3E/github-workflows](https://github.com/iT3E/github-workflows);
   Renovate Dashboard issue. Template releases arrive as their own
   `renovate/template` PRs. OpenShell (the `openshell-release` stage and the
   CLI) is one group that never merges by itself: the checksums of the CLI
-  change by hand, with the chart release in tnwks-ops.
+  change by hand, with the chart release in tnwks-ops. The betterleaks
+  release of the `Dockerfile` is one group that never merges by itself
+  either, as the write guard of tnwks-ops runs the same release.
+  Renovate moves the two checksums of the `Dockerfile` with the release: the
+  `github-release-attachments` datasource reads them from `checksums.txt` of
+  the new release.

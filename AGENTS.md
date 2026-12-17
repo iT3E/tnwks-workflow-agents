@@ -75,7 +75,8 @@ Rules that hold for each change:
   release each) and `constraints.txt` (the full frozen set). Change a
   package in both, resolved in the base image of the `Dockerfile`. The
   OpenShell CLI release in the `Dockerfile` moves with its checksums and
-  with the sandbox gateway chart in tnwks-ops.
+  with the sandbox gateway chart in tnwks-ops. Renovate moves the betterleaks
+  release in the `Dockerfile` with its two checksums; never edit them apart.
 - The workflows are thin callers of the reusable workflows in
   iT3E/github-workflows, pinned by the template, and the files listed in
   app-repo-template's README are managed by Copier. Change them there; a
