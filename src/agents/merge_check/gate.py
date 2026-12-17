@@ -93,6 +93,13 @@ def newest_base_change(events: list[dict]) -> datetime | None:
     return max(stamps) if stamps else None
 
 
+def base_changes(events: list[dict]) -> tuple[datetime | None, bool]:
+    """The time of the newest change of base, and whether a change of base has no readable time."""
+    found = [when(e.get("created_at")) for e in events if e.get("event") in BASE_CHANGES]
+    stamps = [s for s in found if s]
+    return (max(stamps) if stamps else None), len(stamps) != len(found)
+
+
 def pushed_at(activity: list[dict], head_sha: str) -> datetime | None:
     """The time of the newest push that made the head, from the activity of the branch."""
     stamps = [when(e.get("timestamp")) for e in activity if e.get("after") == head_sha]

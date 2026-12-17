@@ -425,16 +425,18 @@ run must also be a job, by id, of a run of the workflow file
 SHA (`GET actions/workflows/<file>/runs?head_sha=<sha>`), then the jobs of each
 (`GET actions/runs/<id>/jobs?filter=latest`). That workflow run must run the
 file (its `path`, without a `@<ref>` suffix), be for the head SHA and the head
-branch, run in this repository (not a fork), have the event `pull_request` or
-`push`, and have ended in success. When the workflow run lists pull requests,
+branch, run in this repository (not a fork), have the event `pull_request`,
+and have ended in success. A `push` run does not count: only a run made for
+the pull request does (an owner decision). When the workflow run lists pull requests,
 each must be this pull request with its current base branch. A `pull_request`
 run runs the workflow file of the merge into the base of its own pull
 request, so two more rules hold. No other pull request of the repository,
 open or closed, may have the head branch (`GET pulls?state=all&head=<owner>:<branch>`;
-one page is enough, as a second entry fails the proof). And a `pull_request`
+one page is enough, as a second entry fails the proof). And the
 run counts only when it was made (`created_at`) after the pull request was
 opened and after its last change of base (`base_ref_changed` or
 `automatic_base_change_succeeded` in `GET issues/<number>/events`). A change
+of base whose `created_at` is missing or can not be read fails the proof. A change
 of base starts no run, so after one the head stays with the owner until a new
 push (or closing and reopening) starts a run. A run with no check suite, in a suite of
 another App, commit or branch, or that is not a job of such a workflow run,

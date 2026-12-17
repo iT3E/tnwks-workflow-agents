@@ -416,10 +416,14 @@ class Run:
             return found, None
         lazy: dict = {}
 
-        def base_changed():
+        def base_events():
+            # The newest change of base, and whether a change of base has no readable time.
             if "events" not in lazy:
-                lazy["events"] = gate.newest_base_change(self.gh.events(number))
+                lazy["events"] = gate.base_changes(self.gh.events(number))
             return lazy["events"]
+
+        def base_changed():
+            return base_events()[0]
 
         # Rule 2: a valid owner command for this head.
         retry = False
@@ -470,7 +474,7 @@ class Run:
             if ex is None:
                 hard.append(f"{shown} ({pats[0]})")
                 continue
-            proof = self.prove(ex, f, others, branch, base, pr, base_changed)
+            proof = self.prove(ex, f, others, branch, base, pr, base_events)
             if proof.status == proofs.FAIL:
                 hard.append(f"{shown}: {proof.reason}")
             elif proof.status == proofs.WAIT:
@@ -497,17 +501,19 @@ class Run:
         result.retry = result.retry or retry
         return result, check
 
-    def build_origin(self, pr: dict, branch: str, base_changed):
+    def build_origin(self, pr: dict, branch: str, base_events):
         """Why the Build Success run that proof 3 counts may not be the CI run of this head, or None.
         Its check suite must be of GitHub Actions, for this head SHA and the head branch. And it must be
         a job, by id, of a run of the workflow file build_success_workflow of the tier file: for this
-        head SHA and head branch, in this repository, of a pull_request or push event, ended in success.
+        head SHA and head branch, in this repository, of a pull_request event, ended in success. A push
+        run does not count.
         Another workflow can post a run of that name with the token of GitHub Actions, in the same
         check suite; it is no job of such a run. An error of the API is rule 3 (handle).
 
         A pull_request run runs the workflow file of the merge into the base of ITS pull request. So no
-        other pull request, open or closed, may have the head branch; and a pull_request run counts only
-        when it was made after this pull request was opened and after its last change of base."""
+        other pull request, open or closed, may have the head branch; and the run counts only when it was
+        made after this pull request was opened and after its last change of base, each with a readable
+        time."""
         sha, ref = pr["head"]["sha"], pr["head"]["ref"]
         lazy: dict = {}
 
@@ -547,7 +553,7 @@ class Run:
                     continue
                 if not any(is_job(j, run_id, wid) for j in self.gh.run_jobs(wid)):
                     continue
-                problem = self.run_problem(w, workflow, pr, base_changed)
+                problem = self.run_problem(w, workflow, pr, base_events)
                 return f"is a job of a workflow run {problem}" if problem else None
             return f"is not a job of a run of {workflow} for the head"
 
@@ -564,7 +570,7 @@ class Run:
             return "can not be checked: GitHub lists no pull request of the head branch"
         return None
 
-    def run_problem(self, w: dict, workflow: str, pr: dict, base_changed) -> str | None:
+    def run_problem(self, w: dict, workflow: str, pr: dict, base_events) -> str | None:
         """Why a workflow run is not the CI run of the head, or None."""
         sha, ref = pr["head"]["sha"], pr["head"]["ref"]
         if str(w.get("path") or "").split("@", 1)[0] != workflow:
@@ -577,8 +583,8 @@ class Run:
         repos = [(w.get(k) or {}).get("full_name") for k in ("repository", "head_repository")]
         if any(not isinstance(r, str) or r.lower() != here for r in repos):
             return "of a fork or another repository"
-        if w.get("event") not in ("pull_request", "push"):
-            return "of an event other than pull_request or push"
+        if w.get("event") != "pull_request":
+            return "of an event other than pull_request"
         listed = w.get("pull_requests")
         if listed is not None and not isinstance(listed, list):
             return "with a bad list of pull requests"
@@ -587,20 +593,21 @@ class Run:
                 return "listed for another pull request"
             if (p.get("base") or {}).get("ref") != pr["base"]["ref"]:
                 return "listed for another base branch"
-        if w.get("event") == "pull_request":
-            made, opened = gate.when(w.get("created_at")), gate.when(pr.get("created_at"))
-            if made is None or opened is None:
-                return "that can not be placed in time: no created_at"
-            if made <= opened:
-                return "made before the pull request was opened"
-            changed = base_changed()
-            if changed is not None and made <= changed:
-                return "made before the last change of the base branch"
+        made, opened = gate.when(w.get("created_at")), gate.when(pr.get("created_at"))
+        if made is None or opened is None:
+            return "that can not be placed in time: no created_at"
+        if made <= opened:
+            return "made before the pull request was opened"
+        changed, unreadable = base_events()
+        if unreadable:
+            return "that can not be placed in time: a change of the base branch has no readable created_at"
+        if changed is not None and made <= changed:
+            return "made before the last change of the base branch"
         if w.get("status") != "completed" or w.get("conclusion") != "success":
             return "that did not succeed"
         return None
 
-    def prove(self, ex: tiers.Exemption, f: dict, others: list[dict], branch: str, base: str, pr: dict, base_changed):
+    def prove(self, ex: tiers.Exemption, f: dict, others: list[dict], branch: str, base: str, pr: dict, base_events):
         sha = pr["head"]["sha"]
         if ex.proof == "number_keys":
             return proofs.number_keys(f["base"], f["head"])
@@ -619,7 +626,7 @@ class Run:
             proofs.tree_of(self.gh.tarball(base), base_root)
             return head_root, base_root, ex.script, script_text
 
-        return proofs.classlist(f["base"], f["head"], others, trees, self.build_origin(pr, branch, base_changed))
+        return proofs.classlist(f["base"], f["head"], others, trees, self.build_origin(pr, branch, base_events))
 
     def answer(self, pr: dict, files: list[dict], branch: str, last_check: dict | None, base_changed):
         sha = pr["head"]["sha"]

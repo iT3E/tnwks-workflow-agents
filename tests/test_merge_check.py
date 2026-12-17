@@ -604,7 +604,7 @@ class ClassList(Base):
         self.assertTrue(any(p.startswith(branch) for p in paths), paths)
         self.assertIn(f"/repos/{fm.REPO}/issues/{fm.NUMBER}/events?per_page=100&page=1", paths)
         self.gh.posted.clear()
-        self.gh.workflow_runs = [fm.workflow_run(path=f"{fm.WORKFLOW}@refs/heads/fix/example-chart", event="push")]
+        self.gh.workflow_runs = [fm.workflow_run(path=f"{fm.WORKFLOW}@refs/pull/{fm.NUMBER}/merge")]
         self.assertEqual(self.run_once()[0]["gate"], "success")
 
     def test_a_forged_build_success_of_another_workflow_fails_the_proof(self):
@@ -647,11 +647,12 @@ class ClassList(Base):
 
     def test_a_run_of_another_event_fails_the_proof(self):
         self.removed()
-        for event in ("pull_request_target", "workflow_dispatch", "workflow_run", None):
+        # A push run does not count either: only a pull_request run of the workflow.
+        for event in ("push", "pull_request_target", "workflow_dispatch", "workflow_run", None):
             with self.subTest(event):
                 self.gh.posted.clear()
                 self.gh.workflow_runs = [fm.workflow_run(event=event)]
-                self.held("is a job of a workflow run of an event other than pull_request or push")
+                self.held("is a job of a workflow run of an event other than pull_request")
 
     def test_a_run_that_did_not_succeed_fails_the_proof(self):
         self.removed()
@@ -709,10 +710,27 @@ class ClassList(Base):
         self.gh.posted.clear()
         self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T08:00:00Z"}]
         self.assertEqual(self.run_once()[0]["gate"], "success")
-        # A push run uses the workflow file of the head commit, not of a base.
+        # A push run does not count, made after the change of base or not.
+        for stamp in ("2026-12-07T08:30:00Z", "2026-12-07T08:00:00Z"):
+            with self.subTest(push=stamp):
+                self.gh.posted.clear()
+                self.gh.events = [{"event": "base_ref_changed", "created_at": stamp}]
+                self.gh.workflow_runs = [fm.workflow_run(event="push")]
+                self.held("is a job of a workflow run of an event other than pull_request")
+
+    def test_a_change_of_the_base_with_no_readable_time_fails_the_proof(self):
+        self.removed()
+        words = "is a job of a workflow run that can not be placed in time: a change of the base branch has no"
+        for event in ("base_ref_changed", "automatic_base_change_succeeded"):
+            for stamp in (None, "", "not a time", 5):
+                with self.subTest(event=event, stamp=stamp):
+                    self.gh.posted.clear()
+                    bad = {"event": event} if stamp is None else {"event": event, "created_at": stamp}
+                    self.gh.events = [{"event": event, "created_at": "2026-12-07T08:00:00Z"}, bad]
+                    self.held(words)
+        # Another event with no time is not a change of base.
         self.gh.posted.clear()
-        self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T08:30:00Z"}]
-        self.gh.workflow_runs = [fm.workflow_run(event="push")]
+        self.gh.events = [{"event": "labeled"}, {"event": "base_ref_changed", "created_at": "2026-12-07T08:00:00Z"}]
         self.assertEqual(self.run_once()[0]["gate"], "success")
 
     def test_a_run_made_before_the_pull_request_was_opened_fails_the_proof(self):
@@ -1285,6 +1303,14 @@ class MainRecord(Base):
 
 
 class Units(unittest.TestCase):
+    def test_base_changes_names_a_change_of_base_with_no_readable_time(self):
+        good = {"event": "base_ref_changed", "created_at": "2026-12-07T08:00:00Z"}
+        self.assertEqual(gate.base_changes([]), (None, False))
+        self.assertEqual(gate.base_changes([good, {"event": "labeled"}]), (gate.when(good["created_at"]), False))
+        for bad in ({"event": "automatic_base_change_succeeded"}, {"event": "base_ref_changed", "created_at": "x"}):
+            with self.subTest(bad):
+                self.assertEqual(gate.base_changes([good, bad]), (gate.when(good["created_at"]), True))
+
     def test_proof_3_checks_the_newest_build_success_of_the_list(self):
         # GitHub lists only the newest run of a name (filter=latest); the code takes the newest as well.
         green = {"name": "Build Success", "status": "completed", "conclusion": "success", "app": fm.ACTIONS_APP}
