@@ -14,6 +14,7 @@ import importlib
 import re
 
 AGENTS = {
+    "merge-check": "agents.merge_check",
     "renovate-reviewer": "agents.renovate_reviewer",
 }
 

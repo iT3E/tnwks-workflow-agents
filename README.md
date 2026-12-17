@@ -17,7 +17,7 @@ trigger --POST /runs, token--> run receiver --Job from the template--> run job
 | Part | Where | What it does |
 | --- | --- | --- |
 | The container contract | `src/contract/` | `POST /invocations` and `GET /ping` on port 8080 for the agent that `AGENT_NAME` names. It flushes the spans of a run before its answer, and keeps the text of a run out of each span |
-| The workflow agents | `src/agents/<name>/` | One package each: its loop, its prompt, its tools. Today: `renovate-reviewer` |
+| The workflow agents | `src/agents/<name>/` | One package each: its loop, its prompt, its tools. Today: `merge-check` and `renovate-reviewer` |
 | The run job | `src/run_job/job.py` | Starts a sandbox, sends the input, prints the answer, deletes the sandbox |
 | The sweep | `src/run_job/sweep.py` | Deletes each run sandbox that is older than its time limit |
 | The run receiver | `src/run_receiver/` | The API below. It checks the token and the agent name, and makes one Job for one key |
@@ -157,6 +157,23 @@ The `renovate-reviewer` agent adds:
 | `REVIEWER_REPOSITORIES` | The repositories it may review, comma separated. Any other gets `400` |
 | `REVIEWER_MAX_TURNS`, `MODEL_MAX_TOKENS` | Optional limits: model calls in one run (40), output tokens in one call (8192) |
 
+The `merge-check` agent adds:
+
+| Variable | What it holds |
+| --- | --- |
+| `MODEL_GATEWAY_URL`, `MODEL_GATEWAY_KEY`, `MODEL_MAX_TOKENS` | As for the Renovate reviewer |
+| `MODEL_ID` | Unset or `agents-workflows`, the LiteLLM name of the workflow agents. Another name is a config error: a move of the model is a change of that name in LiteLLM |
+| `MERGE_CHECK_EFFORT` | Optional: the effort of the one call, default `high` |
+| `MERGE_CHECK_MODEL_TIMEOUT_SECONDS` | Optional: the time of the one call, default 300. A timeout sends the head to the owner |
+| `GITHUB_TOKEN` | The token of the reviewer App, from the provider `github-merge-check` |
+| `GITHUB_API_URL` | Optional, default `https://api.github.com` |
+| `MERGE_CHECK_REPOSITORIES` | The repositories it may check, comma separated. Any other gets `400` |
+| `MERGE_CHECK_AGENT_APPS` | The logins of the agent Apps (`name[bot]`) whose pull requests it checks, comma separated |
+| `MERGE_CHECK_OWNER_ID` | The numeric id of the user account of the owner: only its comment is an owner command |
+| `MERGE_CHECK_APP_ID` | The App ID of the reviewer App, to find its own check runs on a head |
+| `PRIVACY_TERMS` | The privacy terms, in the form that `bin/privacy-check` reads (one line: the Job template sets it as `AGENT_ENV_PRIVACY_TERMS`) |
+| `BETTERLEAKS` | Optional: the scanner, default `/usr/local/bin/betterleaks` (in the image) |
+
 ### Environment of `run-job`
 
 The Job template of each agent sets these. The run receiver adds `RUN_KEY`
@@ -287,6 +304,20 @@ not have. It changes a template in these places only: `metadata.name`,
 pod), the annotations `workflow-agents/run-key` and
 `workflow-agents/fingerprint`, and the two variables.
 
+For the merge check, a second App, when `MERGE_CHECK_GITHUB_APP_ID` is set:
+`MERGE_CHECK_GITHUB_APP_ID`, `MERGE_CHECK_GITHUB_APP_KEY_FILE` (default
+`/github-app-merge-check/private-key.pem`), `MERGE_CHECK_GITHUB_REPOSITORY`
+(one or more `owner/name` of one owner, comma separated) and
+`MERGE_CHECK_GITHUB_APP_PERMISSIONS`. The run then makes or updates the
+provider `github-merge-check` with a token of that App, after the same drift
+check (its lines end with `provider=github-merge-check`). Its list may hold
+no more than `checks:write`, `actions:read`, `contents:read`,
+`pull_requests:read` and `metadata:read` (Actions read is for proof 3 of the
+class lists: the runs and jobs of the CI run of a head). More, such as
+`actions:write`, fails the step `github-token` with the name
+`github-merge-check`. With no App ID the run logs `provider
+github-merge-check: not configured` and goes on.
+
 ### The providers of the Renovate reviewer
 
 Each provider comes from a provider profile in
@@ -304,6 +335,191 @@ The sandbox holds only a placeholder.
 The GitHub credential needs read access to pull requests, contents and
 checks, and write access to issue comments, on the reviewed repository only.
 It needs no right to merge, push, approve or change a label.
+
+The merge check has its own provider, `github-merge-check` (profile
+`workflow-merge-check`), with the reads of `src/agents/merge_check/github.py`
+and one write, `POST /repos/{repo}/check-runs`. The tarball of a commit
+(only for the proof of the class lists) redirects to `codeload.github.com`,
+which the sandbox policy must allow with no credential.
+
+## The merge check
+
+Input `{"repos": ["owner/name"]}`, each in `MERGE_CHECK_REPOSITORIES`. The
+answer is `{"status": "done", "lines": [...], "heads": [...]}`, one line for
+each open pull request of an agent App that the run handled:
+`<repo>#<n> <sha7>: <result>: <reason>`, where the result is `unchanged`,
+`success`, `failure` or `action_required`. Design 0011 of tnwks-coe has the
+reasons for each rule.
+
+For each such pull request the code reads the comments and the check runs
+of the head. When the last `Merge gate` run of the reviewer App on the head
+was made from the same inputs (a fingerprint in its `external_id`), the run
+goes on. The inputs are those of the pull request (head, base, draft state,
+title, body, comments, check runs of other Apps), the blobs on the default
+branch of the tier file, the betterleaks config, each exception script and
+the workflow file of `build_success_workflow`,
+a hash of the code of the agent, and a hash of the privacy terms (never the
+terms). So a change of one of them decides each open head again. Else it applies these rules
+from the top; the first that matches decides:
+
+| # | When | `Merge gate` |
+| --- | --- | --- |
+| 1 | The base is not the default branch, or the title, the body or a commit message holds a skip instruction of GitHub Actions | `failure` |
+| 2 | A valid owner command names this head | `success` |
+| - | The pull request is a draft | `action_required`, no model call |
+| 3 | The files, the diff or the tier file can not be read, the tier file is not valid, the pull request has more than 100 files, a path holds a control character, or the code fails on the head | `action_required` |
+| 4 | A path, a marked block or a content rule of the hard tier, that no proven exception covers | `action_required` |
+| 5 | A file has no diff, or the diff has more than 60,000 characters | `action_required` |
+| 6 | The diff holds a privacy term or a secret (betterleaks, with the config of the default branch), or the scan can not run | `action_required`, no model call |
+| 7 | The call fails or times out, or the answer is not one JSON line with the id of the pull request, five JSON booleans and a `merge` that matches them | `action_required` |
+| 8 | One of the five flags is true | `action_required` |
+| 9 | All five flags are false | `success` |
+
+The owner command is a comment that holds only `/approve-merge` and the full
+head SHA, by the user account `MERGE_CHECK_OWNER_ID` (type `User`, not
+through an App), newer than the push of the head (the activity of the
+branch) and than the last change of the base. A push makes a new head, so it
+voids the command. A change of base (`base_ref_changed` or
+`automatic_base_change_succeeded`) whose `created_at` is missing or can not be
+read voids it too: the head goes to the owner (rule 3, an error in the merge
+check, with a retry), and the run ends as failed so the alert fires.
+
+The tier file is `.github/merge-tiers.toml` of the default branch (never of
+the head): `[hard] paths`, `[[hard.blocks]]` (a file and two marker lines),
+`[hard.content] rules` (`sops`, `link_or_submodule`, `path_out_of_folder`,
+`unparsed_yaml`) and `[[exceptions]]` with the proof `number_keys` or
+`classlist`. The `classlist` exception needs a third key, `script`: the path
+of the generator on the default branch, which the proof runs. A pattern, a
+block, an exception or a `script` that matches no file of the default branch
+is an error. An exception of the class lists:
+
+```toml
+[[exceptions]]
+path = "kubernetes/apps/flux-system/admission/app/policy.yaml"
+proof = "classlist"
+script = "kubernetes/apps/flux-system/admission/classlist.py"
+```
+
+The top-level key `build_success_workflow` names the workflow file of the CI
+run whose job `Build Success` proof 3 counts: a file directly under
+`.github/workflows/` on the default branch. As a top-level key it comes
+before the first table:
+
+```toml
+build_success_workflow = ".github/workflows/build.yaml"
+
+[hard]
+paths = [".github/"]
+```
+
+With no such key, or a value that is not a file of `.github/workflows/` on
+the default branch, proof 3 fails, so each change of the class lists goes to
+the owner.
+
+The
+proof `classlist` runs the generator of the default branch over the tree of
+the head and of the merge base, as data, in a child process with no
+variable of the run but `PATH`, `LANG` and `HOME`. It counts only the newest
+`Build Success` run of the GitHub Actions App on the head; a run of that
+name by another App fails the proof. The check suite of that run must be of
+GitHub Actions, for the head SHA and the head branch of the pull request. The
+run must also be a job, by id, of a run of the workflow file
+`build_success_workflow`: the code lists the runs of that file for the head
+SHA (`GET actions/workflows/<file>/runs?head_sha=<sha>`), then the jobs of each
+(`GET actions/runs/<id>/jobs?filter=latest`). That workflow run must run the
+file (its `path`, without a `@<ref>` suffix), be for the head SHA and the head
+branch, run in this repository (not a fork), have the event `pull_request`,
+and have ended in success. A `push` run does not count: only a run made for
+the pull request does (an owner decision). When the workflow run lists pull requests,
+each must be this pull request with its current base branch. A `pull_request`
+run runs the workflow file of the merge into the base of its own pull
+request, so two more rules hold. No other pull request of the repository,
+open or closed, may have the head branch (`GET pulls?state=all&head=<owner>:<branch>`;
+one page is enough, as a second entry fails the proof). And the
+run counts only when it was made (`created_at`) after the pull request was
+opened and after its last change of base (`base_ref_changed` or
+`automatic_base_change_succeeded` in `GET issues/<number>/events`). A change
+of base whose `created_at` is missing or can not be read fails the proof. A change
+of base starts no run, so after one the head stays with the owner until a new
+push (or closing and reopening) starts a run. A run with no check suite, in a suite of
+another App, commit or branch, or that is not a job of such a workflow run,
+fails the proof: another workflow can post a run named `Build Success` with
+the token of GitHub Actions, in the same check suite. An error of the Actions
+API, or of the reads of the pull requests of the head branch or of the events,
+sends the head to the owner (rule 3), and the next run tries again. A
+head that adds a
+Flux Kustomization stays with the owner.
+
+The model call is one request with no tools: the prompt of
+`src/agents/merge_check/prompt.py`, then the block of the pull request (its
+id, the changed paths, the diff), never the title, the body, a comment or a
+commit message. The code reads the five flags and checks `merge` against
+them; it never reads `merge` as the result.
+
+Each handled head gets a `Merge gate` run (`success`, `failure` or
+`action_required`, the reason in its title and summary, and what made a
+success: the owner command or the `Merge check` run). A head with no
+`Merge check` run gets one: `success` for five false flags, `neutral` for a
+flag, an error or no call, with the flags and the reason of the model. Its
+`external_id` keeps the flags and the key of the prompt
+(`flags:00000:<key>`, the first 16 hex characters of the SHA-256 of the
+prompt of the repository). A later run reuses an answer that was made under
+the same prompt and is newer than the last change of the base, and asks the
+model no second time for one head; a new prompt asks it again. A change of
+base whose `created_at` is missing or can not be read voids a stored answer, as
+it voids the owner command. The scan of rule 6 runs again before a stored
+answer counts, so a new privacy term or betterleaks rule holds a head that
+already has an answer. When the post of a `Merge check` run fails after the
+model answered, the `Merge gate` run keeps the answer in its `external_id`
+(`fp:retry:flags:00000:<key>:<time>`, the time of the answer in UTC, such
+as `20261216T050000Z`). The check runs API lists only the newest run of each
+name, so each later `Merge gate` run of that head carries the same suffix
+(`fp:<fingerprint>:flags:00000:<key>:<time>` or `fp:retry:flags:...`) until a
+`Merge check` run is posted. The next run that gets past rules 1 to 6 posts
+the `Merge check` run from it, with no new model call. That run says in its
+title, summary and text that it comes from a kept answer of the same head
+and prompt; the reason of the model is not kept.
+
+An error of the code on one head sends that head to the owner (rule 3, the
+type of the error and its line in the summary) and the run goes on with the
+next head and repository. The run then ends as failed, with the count of
+such heads, so the alert of the schedule fires. An error of GitHub on the
+list of pull requests or on a post fails the repository, but for the post of
+a `Merge check` run that holds a model answer: that head keeps the answer
+and counts as a head with an error.
+
+Each `Merge gate` run records the inputs of the default branch that it was
+decided on, as one JSON line in its `output.text` (sorted keys):
+
+```json
+{"branch":"main","code_version":"<16 hex>","decided_at":"2026-12-16T05:01:00Z","files":{".betterleaks.toml":"<blob>",".github/merge-tiers.toml":"<blob>",".github/workflows/build.yaml":"<blob>","<script>":"<blob>"},"format":"merge-check/main-inputs/v1","main_sha":"<40 hex>","prompt_sha256":"<64 hex>","read_at":"2026-12-16T05:00:00Z"}
+```
+
+| Key | Value |
+| --- | --- |
+| `format` | `merge-check/main-inputs/v1`; a change that is not additive gets a new value |
+| `branch` | The default branch |
+| `main_sha` | The commit of the default branch for the run: the run resolves the branch once and reads each input of the default branch at that commit |
+| `read_at` | When the run resolved `main_sha`, UTC |
+| `files` | The blob SHA at `main_sha` of the tier file, the betterleaks config, each exception `script` of the tier file and the `build_success_workflow` file (when the tier file names a file of `.github/workflows/`); `null` for a file that is not there |
+| `code_version` | A hash of the code of the agent |
+| `prompt_sha256` | The SHA-256 of the prompt of the repository |
+| `decided_at` | When the run posted the gate, UTC. It can be minutes after `read_at` when the run asks the model for several heads |
+
+`main_sha` and `read_at`, and the `build_success_workflow` file in `files`,
+were added to v1 after its first version. The change
+is additive, so the format stays v1: a reader takes the keys it knows and
+ignores the others.
+
+The write guard must refuse a green `Merge gate` run:
+
+- with no `output.text`, or one that does not parse as one JSON object;
+- whose `format` is not `merge-check/main-inputs/v1` (a gate made before the
+  record has none);
+- whose `files` differ from the blobs on the default branch now.
+
+A newer commit of the default branch with the same blobs does not void a
+gate.
 
 ## The Renovate reviewer
 

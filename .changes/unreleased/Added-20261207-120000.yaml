@@ -1,0 +1,3 @@
+kind: Added
+body: 'The workflow agent merge-check: for each open pull request of an agent App it sorts the head by the tier file of the default branch, proves the two exceptions in code, scans the diff for privacy terms and secrets, asks the model once with no tools, reads the owner command /approve-merge, and posts the check runs Merge check and Merge gate (design 0011, phase 1)'
+time: 2026-12-07T12:00:00.000000+00:00

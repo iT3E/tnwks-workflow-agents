@@ -6,7 +6,7 @@ agent cannot ship without a test of its two paths.
 
 import contextlib
 
-from . import fake_github, mock_model
+from . import fake_github, fake_merge_github, mock_model
 
 ANSWER_MARKER = "MARKER-MODEL-ANSWER-8812"
 REVIEW_TEXT = (
@@ -53,4 +53,56 @@ class RenovateReviewerCase:
         test.assertTrue(output["comment_url"])
 
 
-CASES = {c.name: c for c in [RenovateReviewerCase()]}
+MERGE_ANSWER_MARKER = "MARKER-MERGE-ANSWER-7733"
+MERGE_ANSWER = (
+    '{"pr":"example-org/example-gitops#7","grants_access":false,"egress_or_exposure":false,'
+    '"deletes_data":false,"flux_source":false,"guardrail":false,"merge":"yes",'
+    f'"reason":"A chart bump of an app with no other effect. {MERGE_ANSWER_MARKER}"}}'
+)
+PRIVACY_TERM = "example-private-term"
+
+
+class MergeCheckCase:
+    name = "merge-check"
+
+    def __init__(self, answer: str = MERGE_ANSWER):
+        self.answer = answer
+
+    @contextlib.contextmanager
+    def running(self):
+        with (
+            fake_merge_github.FakeMergeGitHub() as gh,
+            mock_model.server([("text", self.answer)]) as model,
+        ):
+            self.github, self.model = gh, model
+            yield self
+
+    def env(self) -> dict[str, str]:
+        return {
+            "AGENT_NAME": self.name,
+            "MODEL_GATEWAY_URL": self.model.url,
+            "MODEL_GATEWAY_KEY": mock_model.KEY,
+            "MODEL_ID": "agents-workflows",
+            "GITHUB_TOKEN": fake_merge_github.TOKEN,
+            "GITHUB_API_URL": self.github.url,
+            "MERGE_CHECK_REPOSITORIES": fake_merge_github.REPO,
+            "MERGE_CHECK_AGENT_APPS": fake_merge_github.AGENT_APP,
+            "MERGE_CHECK_OWNER_ID": str(fake_merge_github.OWNER_ID),
+            "MERGE_CHECK_APP_ID": str(fake_merge_github.APP_ID),
+            "PRIVACY_TERMS": PRIVACY_TERM,
+        }
+
+    def good_input(self) -> dict:
+        return {"repos": [fake_merge_github.REPO]}
+
+    def markers(self) -> list[str]:
+        """Text of the run that must never get to a span."""
+        return [fake_merge_github.BODY_MARKER, fake_merge_github.COMMENT_MARKER, MERGE_ANSWER_MARKER]
+
+    def check_output(self, test, output: dict) -> None:
+        test.assertEqual(output["status"], "done")
+        test.assertEqual(len(output["lines"]), 1, output)
+        test.assertEqual(output["heads"][0]["gate"], "success", output)
+
+
+CASES = {c.name: c for c in [MergeCheckCase(), RenovateReviewerCase()]}
