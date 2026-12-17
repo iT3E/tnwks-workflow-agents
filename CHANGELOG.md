@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.5.1 - 2026-12-17
+
+### Fixed
+
+* merge-check: a push of the head whose timestamp in the activity of the branch is missing or can not be read voids the owner command, and the head goes to the owner (rule 3 with a retry), as for a change of base with no readable time
+
 ## v0.5.0 - 2026-12-17
 
 ### Added
