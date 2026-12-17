@@ -42,12 +42,13 @@ RUN set -eu; \
 # ---- betterleaks, the secret scan of the merge check ----
 FROM ${PYTHON_IMAGE} AS betterleaks
 ARG TARGETARCH
-# The release that the write guard of tnwks-ops and the pre-commit hook of this
-# repository run, so the merge check finds what they find. Renovate moves the
-# version and the two checksums in one change (.github/renovate.json5): the
-# github-release-attachments datasource reads each checksum from checksums.txt
-# of the new release, and digestVersion names the release of the checksum. The
-# build fails until each checksum matches its download.
+# The release that the write guard of tnwks-ops runs, so the merge check finds
+# what it finds. Renovate moves the version and the two checksums in one change
+# (.github/renovate.json5): the github-release-attachments datasource reads each
+# checksum from checksums.txt of the new release, and digestVersion names the
+# release of the checksum. The build fails until each checksum matches its
+# download. CI builds the image only for amd64, so CI does not verify the ARM64
+# checksum.
 # renovate: datasource=github-releases depName=betterleaks/betterleaks
 ARG BETTERLEAKS_VERSION=v1.10.1
 # renovate: datasource=github-release-attachments depName=betterleaks/betterleaks digestVersion=v1.10.1

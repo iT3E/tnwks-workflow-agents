@@ -51,7 +51,8 @@
       automerge: false,
     },
     {
-      description: "betterleaks: the Dockerfile release with its two checksums and the pre-commit hook, one reviewed update, as the write guard of tnwks-ops runs the same release",
+      description: "betterleaks: the Dockerfile release with its two checksums, one reviewed update, as the write guard of tnwks-ops runs the same release",
+      matchFileNames: ["Dockerfile"],
       matchDepNames: ["betterleaks/betterleaks"],
       groupName: "betterleaks",
       automerge: false,

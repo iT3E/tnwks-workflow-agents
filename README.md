@@ -623,9 +623,9 @@ CI from [iT3E/github-workflows](https://github.com/iT3E/github-workflows);
   Renovate Dashboard issue. Template releases arrive as their own
   `renovate/template` PRs. OpenShell (the `openshell-release` stage and the
   CLI) is one group that never merges by itself: the checksums of the CLI
-  change by hand, with the chart release in tnwks-ops. betterleaks (the
-  `Dockerfile` release and the pre-commit hook) is one group that never merges
-  by itself either, as the write guard of tnwks-ops runs the same release.
+  change by hand, with the chart release in tnwks-ops. The betterleaks
+  release of the `Dockerfile` is one group that never merges by itself
+  either, as the write guard of tnwks-ops runs the same release.
   Renovate moves the two checksums of the `Dockerfile` with the release: the
   `github-release-attachments` datasource reads them from `checksums.txt` of
   the new release.
