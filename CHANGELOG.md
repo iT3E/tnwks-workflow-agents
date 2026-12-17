@@ -3,6 +3,14 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.4.0 - 2026-12-17
+
+### Added
+
+* The workflow agent merge-check: for each open pull request of an agent App it sorts the head by the tier file of the default branch, proves the two exceptions in code, scans the diff for privacy terms and secrets, asks the model once with no tools, reads the owner command /approve-merge, and posts the check runs Merge check and Merge gate (design 0011, phase 1)
+* The providers command makes the provider github-merge-check from a second GitHub App (MERGE_CHECK_GITHUB_APP_*), when it is configured, with no more than checks write and actions, contents, pull requests and metadata read
+* The betterleaks binary in the image, at v1.10.1 (the release of the write guard of tnwks-ops), pinned by its checksums, for the scan of the merge check
+
 ## v0.3.11 - 2026-12-14
 
 ### Fixed
