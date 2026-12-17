@@ -95,10 +95,13 @@ def base_changes(events: list[dict]) -> tuple[datetime | None, bool]:
 
 
 def pushed_at(activity: list[dict], head_sha: str) -> datetime | None:
-    """The time of the newest push that made the head, from the activity of the branch."""
-    stamps = [when(e.get("timestamp")) for e in activity if e.get("after") == head_sha]
-    stamps = [s for s in stamps if s]
-    return max(stamps) if stamps else None
+    """The time of the newest push that made the head, from the activity of the branch. ValueError
+    when a push of the head has no readable time: the owner command can then not be placed after
+    it, so the head goes to the owner (rule 3), as for a change of base with no readable time."""
+    found = [when(e.get("timestamp")) for e in activity if e.get("after") == head_sha]
+    if not all(found):
+        raise ValueError("a push of the head has no readable timestamp")
+    return max(found) if found else None
 
 
 def command_problem(

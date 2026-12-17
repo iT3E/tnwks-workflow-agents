@@ -43,12 +43,16 @@ RUN set -eu; \
 FROM ${PYTHON_IMAGE} AS betterleaks
 ARG TARGETARCH
 # The release that the write guard of tnwks-ops and the pre-commit hook of this
-# repository run, so the merge check finds what they find. A new version needs
-# the two checksums of its release (checksums.txt): the build fails until they
-# match.
+# repository run, so the merge check finds what they find. Renovate moves the
+# version and the two checksums in one change (.github/renovate.json5): the
+# github-release-attachments datasource reads each checksum from checksums.txt
+# of the new release, and digestVersion names the release of the checksum. The
+# build fails until each checksum matches its download.
 # renovate: datasource=github-releases depName=betterleaks/betterleaks
 ARG BETTERLEAKS_VERSION=v1.10.1
+# renovate: datasource=github-release-attachments depName=betterleaks/betterleaks digestVersion=v1.10.1
 ARG BETTERLEAKS_SHA256_AMD64=c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e
+# renovate: datasource=github-release-attachments depName=betterleaks/betterleaks digestVersion=v1.10.1
 ARG BETTERLEAKS_SHA256_ARM64=62a63199f9f61a6b5e5a6f58f048493db20fbc8c770014f4d903a4d97886e1bf
 RUN set -eu; \
     case "${TARGETARCH:-amd64}" in \

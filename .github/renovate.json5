@@ -21,12 +21,39 @@
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\nARG OPENSHELL_VERSION=(?<currentValue>\\S+)",
       ],
     },
+    // The betterleaks release in the Dockerfile, and the checksum of each of
+    // its two downloads. The github-release-attachments datasource finds the
+    // current checksum in checksums.txt of the release digestVersion names,
+    // and reads the checksum of the same file of the new release from its
+    // checksums.txt, so the three lines move in one change.
+    {
+      customType: "regex",
+      description: "The betterleaks release in the Dockerfile",
+      managerFilePatterns: ["/^Dockerfile$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>github-releases) depName=(?<depName>\\S+)\\nARG BETTERLEAKS_VERSION=(?<currentValue>\\S+)",
+      ],
+    },
+    {
+      customType: "regex",
+      description: "The checksums of the betterleaks release in the Dockerfile",
+      managerFilePatterns: ["/^Dockerfile$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+) digestVersion=(?<currentValue>\\S+)\\nARG BETTERLEAKS_SHA256_(?:AMD64|ARM64)=(?<currentDigest>[0-9a-f]{64})",
+      ],
+    },
   ],
   packageRules: [
     {
       description: "The OpenShell CLI and the OpenShell release of the test cluster: one reviewed update, with the checksums of the CLI and the chart release in tnwks-ops",
       matchDepNames: ["NVIDIA/OpenShell", "ghcr.io/nvidia/openshell/sandbox"],
       groupName: "OpenShell",
+      automerge: false,
+    },
+    {
+      description: "betterleaks: the Dockerfile release with its two checksums and the pre-commit hook, one reviewed update, as the write guard of tnwks-ops runs the same release",
+      matchDepNames: ["betterleaks/betterleaks"],
+      groupName: "betterleaks",
       automerge: false,
     },
   ],

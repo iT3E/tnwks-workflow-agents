@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'merge-check: a push of the head whose timestamp in the activity of the branch is missing or can not be read voids the owner command, and the head goes to the owner (rule 3 with a retry), as for a change of base with no readable time'
+time: 2026-12-17T06:00:00.000000+00:00

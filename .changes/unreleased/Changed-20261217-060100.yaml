@@ -1,0 +1,3 @@
+kind: Changed
+body: 'Renovate moves the betterleaks release of the Dockerfile with its two checksums, read from checksums.txt of the new release (github-release-attachments datasource), in one group with the pre-commit hook that never merges by itself'
+time: 2026-12-17T06:01:00.000000+00:00
