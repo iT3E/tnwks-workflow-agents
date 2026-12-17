@@ -774,8 +774,9 @@ def run_repo(repo: str, terms: list[str], ask=None) -> list[dict]:
 
 async def invoke(payload: dict, privacy_terms: str | None = None) -> dict:
     check_config()
-    terms = terms_of(privacy_terms)
+    # A request that is not valid is an input error (400) before the terms of the request are read.
     repos = parse_input(payload)
+    terms = terms_of(privacy_terms)
     heads, errors = [], []
     for repo in repos:
         try:

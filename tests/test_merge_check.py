@@ -1070,6 +1070,13 @@ class TermsFromTheRequest(Base):
             out = asyncio.run(merge_check.invoke({"repos": [fm.REPO]}, privacy_terms=terms))
         self.assertIn("rule 6: the scan found a privacy term", out["heads"][0]["reason"])
 
+    def test_a_request_that_is_not_valid_is_an_input_error_before_the_terms_are_read(self):
+        for bad in ({}, {"repos": "x"}, {"repos": ["not a repo"]}):
+            for raw in (None, "", PRIVACY_TERM):
+                with self.subTest(bad=bad, raw=raw), self.assertRaises(InputError):
+                    asyncio.run(merge_check.invoke(bad, privacy_terms=raw))
+        self.assertEqual(self.gh.gates(), [])
+
     def test_no_terms_in_the_request_is_a_config_error_that_names_no_value(self):
         marker = "zq-not-a-term-list"
         with mock.patch.dict(os.environ, {"PRIVACY_TERMS": marker}):
