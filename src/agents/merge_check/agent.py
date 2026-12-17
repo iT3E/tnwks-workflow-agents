@@ -423,7 +423,12 @@ class Run:
             return lazy["events"]
 
         def base_changed():
-            return base_events()[0]
+            # Rule 2 and a stored answer: a change of base with no readable time sends the head to the
+            # owner (the catch-all of handle, rule 3 with a retry).
+            changed, unreadable = base_events()
+            if unreadable:
+                raise ValueError("a change of the base branch has no readable created_at")
+            return changed
 
         # Rule 2: a valid owner command for this head.
         retry = False

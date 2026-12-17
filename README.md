@@ -379,7 +379,10 @@ The owner command is a comment that holds only `/approve-merge` and the full
 head SHA, by the user account `MERGE_CHECK_OWNER_ID` (type `User`, not
 through an App), newer than the push of the head (the activity of the
 branch) and than the last change of the base. A push makes a new head, so it
-voids the command.
+voids the command. A change of base (`base_ref_changed` or
+`automatic_base_change_succeeded`) whose `created_at` is missing or can not be
+read voids it too: the head goes to the owner (rule 3, an error in the merge
+check, with a retry), and the run ends as failed so the alert fires.
 
 The tier file is `.github/merge-tiers.toml` of the default branch (never of
 the head): `[hard] paths`, `[[hard.blocks]]` (a file and two marker lines),
@@ -462,7 +465,9 @@ flag, an error or no call, with the flags and the reason of the model. Its
 (`flags:00000:<key>`, the first 16 hex characters of the SHA-256 of the
 prompt of the repository). A later run reuses an answer that was made under
 the same prompt and is newer than the last change of the base, and asks the
-model no second time for one head; a new prompt asks it again. The scan of rule 6 runs again before a stored
+model no second time for one head; a new prompt asks it again. A change of
+base whose `created_at` is missing or can not be read voids a stored answer, as
+it voids the owner command. The scan of rule 6 runs again before a stored
 answer counts, so a new privacy term or betterleaks rule holds a head that
 already has an answer. When the post of a `Merge check` run fails after the
 model answered, the `Merge gate` run keeps the answer in its `external_id`

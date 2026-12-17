@@ -87,12 +87,6 @@ def candidates(comments: list[dict]) -> list[dict]:
     return [c for c in comments if COMMAND.match(c.get("body") or "")]
 
 
-def newest_base_change(events: list[dict]) -> datetime | None:
-    stamps = [when(e.get("created_at")) for e in events if e.get("event") in BASE_CHANGES]
-    stamps = [s for s in stamps if s]
-    return max(stamps) if stamps else None
-
-
 def base_changes(events: list[dict]) -> tuple[datetime | None, bool]:
     """The time of the newest change of base, and whether a change of base has no readable time."""
     found = [when(e.get("created_at")) for e in events if e.get("event") in BASE_CHANGES]

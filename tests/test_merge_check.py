@@ -333,6 +333,22 @@ class OwnerCommand(Base):
         head, _ = self.run_once()
         self.assertEqual(head["gate"], "action_required")
 
+    def test_a_change_of_the_base_with_no_readable_time_sends_the_head_to_the_owner(self):
+        self.gh.add_comment(f"/approve-merge {fm.HEAD}")
+        for event in ("base_ref_changed", "automatic_base_change_succeeded"):
+            for bad in ({"event": event}, {"event": event, "created_at": "not a time"}):
+                with self.subTest(bad):
+                    self.gh.posted.clear()
+                    self.gh.events = [bad]
+                    head, ask = self.run_once()
+                    self.assertEqual(head["gate"], "action_required", head)
+                    self.assertIn("rule 3: an error in the merge check (ValueError", head["reason"])
+                    self.assertEqual(ask.texts, [])
+                    self.assertEqual(self.last_gate()["external_id"], "fp:retry")
+        self.gh.posted.clear()
+        self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T07:30:00Z"}]
+        self.assertEqual(self.run_once()[0]["gate"], "success")
+
     def test_a_push_voids_the_command(self):
         self.gh.add_comment(f"/approve-merge {fm.HEAD}")
         self.assertEqual(self.run_once()[0]["gate"], "success")
@@ -869,6 +885,24 @@ class MainInputs(Base):
         self.assertEqual(head["result"], "success", head)
         self.assertEqual(ask.texts, [])
         self.assertEqual(self.run_once()[0]["result"], "unchanged")
+
+    def test_a_change_of_the_base_with_no_readable_time_voids_a_stored_answer(self):
+        self.assertEqual(self.run_once()[0]["gate"], "success")
+        self.gh.main = self.gh.main | {".betterleaks.toml": self.gh.main[".betterleaks.toml"] + "# changed\n"}
+        for event in ("base_ref_changed", "automatic_base_change_succeeded"):
+            for bad in ({"event": event}, {"event": event, "created_at": "not a time"}):
+                with self.subTest(bad):
+                    self.gh.events = [bad]
+                    head, ask = self.run_once()
+                    self.assertEqual(head["gate"], "action_required", head)
+                    self.assertIn("rule 3: an error in the merge check (ValueError", head["reason"])
+                    self.assertEqual(ask.texts, [])
+                    self.assertEqual(self.last_gate()["external_id"], "fp:retry")
+        # A readable change of base older than the answer: the answer counts again, with no new call.
+        self.gh.events = [{"event": "base_ref_changed", "created_at": "2026-12-07T08:30:00Z"}]
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], "success", head)
+        self.assertEqual(ask.texts, [])
 
     def test_a_new_version_of_the_code_decides_again(self):
         self.run_once()
