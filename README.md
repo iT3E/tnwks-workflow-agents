@@ -171,7 +171,7 @@ The `merge-check` agent adds:
 | `MERGE_CHECK_AGENT_APPS` | The logins of the agent Apps (`name[bot]`) whose pull requests it checks, comma separated |
 | `MERGE_CHECK_OWNER_ID` | The numeric id of the user account of the owner: only its comment is an owner command |
 | `MERGE_CHECK_APP_ID` | The App ID of the reviewer App, to find its own check runs on a head |
-| `PRIVACY_TERMS` | The privacy terms, in the form that `bin/privacy-check` reads (one line: the Job template sets it as `AGENT_ENV_PRIVACY_TERMS`) |
+| `privacy_terms` (request body) | The privacy terms, in the form that `bin/privacy-check` reads. Not a variable of the sandbox: the run job sends them in the body of `POST /invocations`, beside `input`, from its own `PRIVACY_TERMS`. A request with no terms, or terms that do not read, fails the run |
 | `BETTERLEAKS` | Optional: the scanner, default `/usr/local/bin/betterleaks` (in the image) |
 
 ### Environment of `run-job`
@@ -188,6 +188,7 @@ and `RUN_INPUT` only.
 | `SANDBOX_PROVIDERS` | The providers of the agent, comma separated |
 | `SANDBOX_CPU`, `SANDBOX_MEMORY` | Optional limits of the sandbox |
 | `AGENT_ENV_<NAME>` | Sets `<NAME>` in the sandbox, for example `AGENT_ENV_MODEL_ID`. One line, at most 8 KiB. A name with KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL or PRIVATE is refused: a credential goes through a provider |
+| `PRIVACY_TERMS` | Optional, from a Secret (`secretKeyRef`): the privacy terms of the merge check. The run job sends them in the body of `POST /invocations` as `privacy_terms`, never as a sandbox variable or a command argument, logs them nowhere and gives them to no child process. `AGENT_ENV_PRIVACY_TERMS` is refused: a sandbox variable is on the command line of the CLI, in the store of the gateway and in the Sandbox record |
 | `OPENSHELL_GATEWAY_URL` | The sandbox gateway of the trust domain, `https://<service>.<namespace>.svc.cluster.local:8080` |
 | `OPENSHELL_MTLS_DIR` | The client certificate (`ca.crt`, `tls.crt`, `tls.key`), from the Secret. Default `/etc/openshell/mtls` |
 | `OPENSHELL_GATEWAY_NAME` | The name of the gateway in the CLI config. Default `workflows` |
@@ -310,7 +311,12 @@ For the merge check, a second App, when `MERGE_CHECK_GITHUB_APP_ID` is set:
 (one or more `owner/name` of one owner, comma separated) and
 `MERGE_CHECK_GITHUB_APP_PERMISSIONS`. The run then makes or updates the
 provider `github-merge-check` with a token of that App, after the same drift
-check (its lines end with `provider=github-merge-check`). Its list may hold
+check (its lines end with `provider=github-merge-check`). When both
+providers use the same App (`GITHUB_APP_ID` and `MERGE_CHECK_GITHUB_APP_ID`
+the same, written the same way), the drift check of each compares the App
+with the union of the two lists, and its line ends with
+`shared=<the other provider>`: the other list is no drift, a permission
+outside both lists still is, and each token still asks for its own list only. Its list may hold
 no more than `checks:write`, `actions:read`, `contents:read`,
 `pull_requests:read` and `metadata:read` (Actions read is for proof 3 of the
 class lists: the runs and jobs of the CI run of a head). More, such as
@@ -385,13 +391,16 @@ read voids it too: the head goes to the owner (rule 3, an error in the merge
 check, with a retry), and the run ends as failed so the alert fires.
 
 The tier file is `.github/merge-tiers.toml` of the default branch (never of
-the head): `[hard] paths`, `[[hard.blocks]]` (a file and two marker lines),
+the head): `[hard] paths` and `optional_paths`, `[[hard.blocks]]` (a file and two marker lines),
 `[hard.content] rules` (`sops`, `link_or_submodule`, `path_out_of_folder`,
 `unparsed_yaml`) and `[[exceptions]]` with the proof `number_keys` or
 `classlist`. The `classlist` exception needs a third key, `script`: the path
 of the generator on the default branch, which the proof runs. A pattern, a
 block, an exception or a `script` that matches no file of the default branch
-is an error. An exception of the class lists:
+is an error. A pattern of `optional_paths` may match no file: it is for a
+path of the hard tier that does not exist yet (a prompt file, a `skills/`
+folder), which is hard from the day it is added. A typo there is not caught,
+so a path that exists goes in `paths`. An exception of the class lists:
 
 ```toml
 [[exceptions]]

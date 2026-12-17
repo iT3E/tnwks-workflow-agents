@@ -26,8 +26,8 @@ from pathlib import Path
 import support  # noqa: F401  (sets the import path)
 from run_job import job, records, result, sweep
 from run_job.openshell import OpenShell
-from support import EXAMPLES, HERE, Process, base_env, fake_github, fake_sandboxes, mock_model
-from support.cases import RenovateReviewerCase
+from support import EXAMPLES, HERE, Process, base_env, fake_github, fake_merge_github, fake_sandboxes, mock_model
+from support.cases import MergeCheckCase, RenovateReviewerCase
 from support.fake_sandboxes import FakeSandboxes
 
 FAKE_CLI = os.path.join(HERE, "fake_openshell.py")
@@ -48,6 +48,7 @@ class Names(unittest.TestCase):
             "AGENT_ENV_GITHUB_TOKEN",
             "AGENT_ENV_MODEL_GATEWAY_KEY",
             "AGENT_ENV_DB_PASSWORD",
+            "AGENT_ENV_PRIVACY_TERMS",
             "AGENT_ENV_lower",
             "AGENT_ENV_X",
         ]:
@@ -391,6 +392,100 @@ class RunRecords(unittest.TestCase):
         api = records.Records(base_url="http://127.0.0.1:9", namespace="ns", token_file="/nonexistent")
         with self.assertRaises(records.RecordError):
             api.delete(fake_sandboxes.record("platform-probe"))
+
+
+class RunJobPrivacyTerms(unittest.TestCase):
+    """PRIVACY_TERMS of the run job goes in the body of the request only, and the merge check reads it
+    there: it is in no argument of the CLI, no variable of the sandbox or of the CLI, no Sandbox record,
+    no log line and no check run."""
+
+    MARKER = "zq-privacy-marker-5d1c"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = self.tmp / "state"
+        home = self.tmp / "home"
+        home.mkdir()
+        mtls = self.tmp / "mtls"
+        mtls.mkdir()
+        for n in ("ca.crt", "tls.crt", "tls.key"):
+            (mtls / n).write_text("test file, not a certificate\n")
+        cli = self.tmp / "openshell"
+        cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_CLI}" "$@"\n')
+        cli.chmod(0o755)
+        token_file = self.tmp / "token"
+        token_file.write_text(fake_sandboxes.TOKEN)
+        api = FakeSandboxes(self.state)
+        api.__enter__()
+        self.addCleanup(api.__exit__, None, None, None)
+        self.case = MergeCheckCase()
+        ctx = self.case.running()
+        ctx.__enter__()
+        self.addCleanup(ctx.__exit__, None, None, None)
+        self.addCleanup(self.kill_left)
+        passed = {
+            k: v for k, v in self.case.env().items() if k not in ("AGENT_NAME", "GITHUB_TOKEN", "MODEL_GATEWAY_KEY")
+        }
+        self.env = base_env(
+            HOME=str(home),
+            AGENT_NAME="merge-check",
+            RUN_KEY="merge-check-7-3f1c2a9",
+            RUN_INPUT=json.dumps(self.case.good_input()),
+            SANDBOX_IMAGE="ghcr.io/it3e/tnwks-workflow-agents:0.0.0-test",
+            SANDBOX_POLICY=os.path.join(EXAMPLES, "sandbox-policy.yaml"),
+            SANDBOX_PROVIDERS="model-gateway,github-reviewer",
+            OPENSHELL_GATEWAY_URL="https://sandbox-gateway.test:8080",
+            OPENSHELL_MTLS_DIR=str(mtls),
+            OPENSHELL_BIN=str(cli),
+            READY_TIMEOUT_SECONDS="30",
+            RUN_TIMEOUT_SECONDS="120",
+            FAKE_OPENSHELL_STATE=str(self.state),
+            FAKE_PROVIDER_MODEL_GATEWAY_KEY=mock_model.KEY,
+            FAKE_PROVIDER_GITHUB_TOKEN=fake_merge_github.TOKEN,
+            KUBE_API_URL=api.url,
+            KUBE_TOKEN_FILE=str(token_file),
+            POD_NAMESPACE=fake_sandboxes.NAMESPACE,
+            PRIVACY_TERMS=f"{self.MARKER}\nhelmrelease\n",
+            AGENT_ENV_BETTERLEAKS="/bin/true",
+            **{f"AGENT_ENV_{k}": v for k, v in passed.items()},
+        )
+
+    def kill_left(self):
+        for pid_file in [*self.state.glob("*.pid"), *self.state.glob("*.fwd")]:
+            try:
+                os.killpg(int(pid_file.read_text()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+
+    def calls(self) -> list[list[str]]:
+        path = self.state / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_the_terms_go_in_the_body_only_and_the_merge_check_reads_them_there(self):
+        proc = Process(["run-job"], self.env)
+        proc.proc.wait(timeout=180)
+        out, err = proc.stop()
+        res = result.find(out)
+        self.assertEqual(proc.proc.returncode, 0, err[-3000:])
+        self.assertEqual(res["status"], "succeeded", res)
+        # The merge check had the terms: the second term is in the diff, so rule 6 holds the head.
+        self.assertIn("rule 6: the scan found a privacy term", json.dumps(res["output"]))
+        create = next(c for c in self.calls() if "create" in c)
+        self.assertFalse([a for a in create if a.startswith("PRIVACY_TERMS=")])
+        self.assertFalse((self.state / "cli-had-privacy-terms").exists())
+        records = self.state / "records.jsonl"
+        self.assertTrue(records.exists())
+        seen = {
+            "the arguments of the CLI": json.dumps(self.calls()),
+            "the Sandbox records": records.read_text(),
+            "the log of the run job": out + err,
+            "the log of the sandbox": "".join(p.read_text() for p in self.state.glob("*.log")),
+            "the check runs": json.dumps(self.case.github.posted),
+        }
+        for where, text in seen.items():
+            with self.subTest(where):
+                self.assertNotIn(self.MARKER, text)
 
 
 if __name__ == "__main__":

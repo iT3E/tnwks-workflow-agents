@@ -43,6 +43,14 @@ class RenovateReviewerCase:
     def good_input(self) -> dict:
         return {"repo": fake_github.REPO, "pr": fake_github.NUMBER, "head_sha": fake_github.HEAD}
 
+    def extras(self) -> dict:
+        """The keys of the request body besides input."""
+        return {}
+
+    def body(self) -> dict:
+        """A good body of POST /invocations."""
+        return {"input": self.good_input()} | self.extras()
+
     def markers(self) -> list[str]:
         """Text of the run that must never get to a span."""
         return [fake_github.BODY_MARKER, ANSWER_MARKER, "UNTRUSTED-COMMENT"]
@@ -64,6 +72,14 @@ PRIVACY_TERM = "example-private-term"
 
 class MergeCheckCase:
     name = "merge-check"
+
+    def extras(self) -> dict:
+        """The keys of the request body besides input: the privacy terms, as the run job sends them."""
+        return {"privacy_terms": PRIVACY_TERM}
+
+    def body(self) -> dict:
+        """A good body of POST /invocations."""
+        return {"input": self.good_input()} | self.extras()
 
     def __init__(self, answer: str = MERGE_ANSWER):
         self.answer = answer
@@ -89,7 +105,6 @@ class MergeCheckCase:
             "MERGE_CHECK_AGENT_APPS": fake_merge_github.AGENT_APP,
             "MERGE_CHECK_OWNER_ID": str(fake_merge_github.OWNER_ID),
             "MERGE_CHECK_APP_ID": str(fake_merge_github.APP_ID),
-            "PRIVACY_TERMS": PRIVACY_TERM,
         }
 
     def good_input(self) -> dict:

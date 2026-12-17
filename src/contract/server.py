@@ -1,7 +1,7 @@
 """The HTTP server of the container contract, for the agent that AGENT_NAME names.
 
     GET  /ping         200 {"status": "Healthy" | "HealthyBusy", "time_of_last_update": <unix seconds>}
-    POST /invocations  body {"input": {...}}
+    POST /invocations  body {"input": {...}}, and the keys of BODY_KEYS of the agent (each a text)
                        200 {"output": {...}}
                        400 {"error": "..."}  the body or the input is not valid
                        500 {"error": "..."}  the run failed
@@ -47,11 +47,19 @@ def create_app(agent) -> FastAPI:
             return JSONResponse({"error": "the body is not JSON"}, status_code=400)
         if not isinstance(body, dict) or not isinstance(body.get("input"), dict):
             return JSONResponse({"error": "the body must be an object with an object `input`"}, status_code=400)
+        takes = tuple(getattr(agent, "BODY_KEYS", ()))
+        other = sorted(str(k)[:40] for k in set(body) - {"input", *takes})
+        if other:
+            why = f"the body has keys that this agent does not take: {', '.join(other)}"
+            return JSONResponse({"error": why[:ERROR_TEXT_LIMIT]}, status_code=400)
+        extra = {k: body[k] for k in takes if k in body}
+        if not all(isinstance(v, str) for v in extra.values()):
+            return JSONResponse({"error": "each key of the body but `input` is a text"}, status_code=400)
 
         state["busy"] += 1
         state["updated"] = int(time.time())
         try:
-            output = await agent.invoke(body["input"])
+            output = await agent.invoke(body["input"], **extra)
             status, answer = 200, {"output": output}
         except InputError as e:
             status, answer = 400, {"error": str(e)[:ERROR_TEXT_LIMIT]}

@@ -1,7 +1,8 @@
 """The scan of the text that goes to the model: the privacy terms, then betterleaks.
 
-The terms come from PRIVACY_TERMS, in the form that bin/privacy-check and the
-write guard of tnwks-ops read: one term on each line, or one line
+The terms come from the privacy_terms key of the request body, never from the
+environment, in the form that bin/privacy-check and the write guard of
+tnwks-ops read: one term on each line, or one line
 "#privacy-terms:v1:<base64 of gzip>" of hash-prefixed lines. betterleaks runs
 on stdin with the config of the repository (.betterleaks.toml of its default
 branch), with the flags of the write guard. No finding goes to a log or to a
@@ -77,7 +78,7 @@ def has_term(text: str, terms: list[re.Pattern]) -> bool:
 
 
 def child_env(home: str) -> dict[str, str]:
-    """The environment of a child process: no PRIVACY_TERMS, token or key of the run."""
+    """The environment of a child process: no privacy terms, token or key of the run."""
     return {"PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": home}
 
 

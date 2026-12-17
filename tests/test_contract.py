@@ -42,7 +42,7 @@ class ContractInProcess(unittest.TestCase):
         for name, case in CASES.items():
             with self.subTest(agent=name), case.running():
                 with mock.patch.dict(os.environ, case.env()), Asgi(server.create_app(agents.load(name))) as app:
-                    r = httpx.post(f"{app.url}/invocations", json={"input": case.good_input()}, timeout=60)
+                    r = httpx.post(f"{app.url}/invocations", json=case.body(), timeout=60)
                     self.assertEqual(r.status_code, 200, r.text)
                     self.assertEqual(sorted(r.json()), ["output"])
                     case.check_output(self, r.json()["output"])
@@ -70,6 +70,37 @@ class ContractInProcess(unittest.TestCase):
             r = httpx.post(f"{app.url}/invocations", json={"input": {}})
         self.assertEqual(r.status_code, 500)
         self.assertEqual(r.json(), {"error": "RuntimeError: the model gateway is down"})
+
+    def test_a_key_of_the_body_goes_only_to_an_agent_that_takes_it(self):
+        seen = []
+
+        class Takes:
+            NAME = "takes"
+            BODY_KEYS = ("privacy_terms",)
+
+            @staticmethod
+            async def invoke(payload, **extra):
+                seen.append(extra)
+                return {}
+
+        class Plain:
+            NAME = "plain"
+
+            @staticmethod
+            async def invoke(payload):
+                return {}
+
+        with Asgi(server.create_app(Takes)) as app:
+            r = httpx.post(f"{app.url}/invocations", json={"input": {}, "privacy_terms": "a-term"})
+            self.assertEqual(r.status_code, 200, r.text)
+            for body in ({"input": {}, "privacy_terms": 5}, {"input": {}, "other": "x"}):
+                with self.subTest(body):
+                    self.assertEqual(httpx.post(f"{app.url}/invocations", json=body).status_code, 400)
+        self.assertEqual(seen, [{"privacy_terms": "a-term"}])
+        with Asgi(server.create_app(Plain)) as app:
+            r = httpx.post(f"{app.url}/invocations", json={"input": {}, "privacy_terms": "a-term"})
+        self.assertEqual(r.status_code, 400)
+        self.assertNotIn("a-term", r.text)
 
     def test_spans_are_flushed_before_each_answer(self):
         calls = []
@@ -108,9 +139,7 @@ class ContractAsTheSandboxStartsIt(unittest.TestCase):
                     wait_port(PORT)
                     ping = httpx.get(f"http://127.0.0.1:{PORT}/ping")
                     self.assertEqual(ping.json()["status"], "Healthy")
-                    r = httpx.post(
-                        f"http://127.0.0.1:{PORT}/invocations", json={"input": case.good_input()}, timeout=60
-                    )
+                    r = httpx.post(f"http://127.0.0.1:{PORT}/invocations", json=case.body(), timeout=60)
                     # Read the collector at the moment of the answer, before the exporter's own timer.
                     spans_at_answer = collector.span_count(otel)
                     bodies = b"".join(collector.trace_bodies(otel))

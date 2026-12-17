@@ -18,6 +18,7 @@ import unittest
 from pathlib import Path
 
 import support  # noqa: F401  (sets the import path)
+from providers import github_app
 from support import EXAMPLES, HERE, Process, Server, base_env, fake_github, fake_github_app
 
 FAKE_CLI = os.path.join(HERE, "fake_openshell.py")
@@ -366,13 +367,50 @@ class Providers(unittest.TestCase):
         self.assertRegex(
             err, r"(?m)^github app token \(github-merge-check\): installation 77, example-org/example-gitops only, "
         )
-        self.assertRegex(err, r"(?m)^app-drift result=drift detail=\S+ provider=github-merge-check$")
+        # One App serves both providers: the drift check of each compares it with the union of the lists.
+        lines = err.splitlines()
+        self.assertIn("app-drift result=ok detail=none shared=github-merge-check", lines)
+        self.assertIn("app-drift result=ok detail=none provider=github-merge-check shared=github-reviewer", lines)
         stored = self.stored("providers", "github-merge-check")
         self.assertEqual((stored["type"], stored["credential"]), ("workflow-merge-check", "GITHUB_TOKEN"))
         self.assertNoSecret(out, err)
         code, out, err = self.run_providers(**self.merge_check_env())
         self.assertEqual(code, 0, err)
         self.assertIn("provider github-merge-check: updated", out.splitlines())
+
+    def test_a_shared_app_with_more_than_both_lists_is_still_drift(self):
+        env = self.merge_check_env()
+        for granted in (self.github.app_permissions, self.github.installation_permissions):
+            granted.update(administration="read")
+        code, _out, err = self.run_providers(**env)
+        self.assertEqual(code, 0, err)
+        lines = err.splitlines()
+        detail = "detail=extra:app:administration,extra:installation:administration"
+        self.assertIn(f"app-drift result=drift {detail} shared=github-merge-check", lines)
+        self.assertIn(f"app-drift result=drift {detail} provider=github-merge-check shared=github-reviewer", lines)
+        # Each token still asks for its own list only.
+        self.assertEqual(self.github.minted[-1]["permissions"], MERGE_CHECK_PERMISSIONS)
+        self.assertEqual(
+            self.github.minted[-2]["permissions"], {"contents": "read", "pull_requests": "write", "checks": "read"}
+        )
+
+    def test_the_union_holds_only_the_lists_of_the_same_app(self):
+        env = {
+            "GITHUB_APP_ID": "1",
+            "GITHUB_APP_PERMISSIONS": "contents:read,pull_requests:write,checks:read",
+            "MERGE_CHECK_GITHUB_APP_ID": "2",
+            "MERGE_CHECK_GITHUB_APP_PERMISSIONS": "checks:write,actions:read",
+        }
+        own = github_app.parse_permissions(env["GITHUB_APP_PERMISSIONS"])
+        self.assertEqual(github_app.shared_list(env, github_app.REVIEWER, "1", own), (own, []))
+        same = env | {"MERGE_CHECK_GITHUB_APP_ID": "1"}
+        union, shared = github_app.shared_list(same, github_app.REVIEWER, "1", own)
+        self.assertEqual((union, shared), (own | {"checks": "write", "actions": "read"}, ["github-merge-check"]))
+        # A list that does not parse, or asks for more than its App may have, adds nothing.
+        for bad in ("checks:write,administration:write", "checks:everything", ""):
+            with self.subTest(bad):
+                theirs = same | {"MERGE_CHECK_GITHUB_APP_PERMISSIONS": bad}
+                self.assertEqual(github_app.shared_list(theirs, github_app.REVIEWER, "1", own), (own, []))
 
     def test_the_merge_check_app_may_not_ask_for_more_than_its_list(self):
         too_much = (

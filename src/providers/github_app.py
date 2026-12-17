@@ -36,6 +36,11 @@ prefix MERGE_CHECK_ (MERGE_CHECK_GITHUB_APP_ID and so on, all but
 GITHUB_API_URL). Its GITHUB_REPOSITORY may name several repositories of one
 owner, comma separated, and its list may not ask for more than MERGE_CHECK.most.
 
+When both Apps have the same ID (one App serves both providers), the drift
+check of each compares the App with the union of the two lists, and its line
+ends with shared=<the other provider>: the other list is no drift. Each token
+still asks for its own list only, and less than its own list still fails.
+
 A config error, a failed step or an answer that is not a JSON object raises
 TokenError; the caller logs "github app token: <reason>" and fails the step
 github-token. No reason holds the text of an answer of 200.
@@ -85,6 +90,7 @@ MERGE_CHECK = App(
     many=True,
     most={"checks": "write", "actions": "read", "pull_requests": "read", "contents": "read", "metadata": "read"},
 )
+APPS = (REVIEWER, MERGE_CHECK)
 
 
 def parse_permissions(text: str, prefix: str = "") -> dict[str, str]:
@@ -169,13 +175,15 @@ def compare(where: str, granted: dict, wanted: dict[str, str]) -> tuple[list[str
     return extra, missing
 
 
-def drift_check(app: dict, installation: dict, wanted: dict[str, str], label: str = "") -> list[str]:
-    """Log the one drift line; return the names under the list (empty when the mint may go on)."""
+def drift_check(
+    app: dict, installation: dict, wanted: dict[str, str], label: str = "", allowed: dict | None = None
+) -> list[str]:
+    """Log the one drift line; return the names under the list (empty when the mint may go on). More
+    than allowed (default the list; for a shared App the union of the lists, shared_list) is drift."""
     extra, missing = [], []
     for where, granted in (("app", app.get("permissions")), ("installation", installation.get("permissions"))):
-        e, m = compare(where, granted, wanted)
-        extra += e
-        missing += m
+        extra += compare(where, granted, allowed or wanted)[0]
+        missing += compare(where, granted, wanted)[1]
     if installation.get("repository_selection") != "selected":
         extra.append("installation:repository_selection")
     detail = ",".join([f"extra:{n}" for n in extra] + [f"missing:{n}" for n in missing]) or "none"
@@ -184,8 +192,38 @@ def drift_check(app: dict, installation: dict, wanted: dict[str, str], label: st
     return missing
 
 
+def shared_list(environ: dict[str, str], app: App, app_id: str, wanted: dict[str, str]) -> tuple[dict, list[str]]:
+    """The list that the drift check of this App compares with, and the providers that share it: the
+    union of the lists of each provider whose App ID is this one, at the highest level of each name. A
+    list that does not parse, or asks for more than its App may have, adds nothing, so its names stay
+    drift. The token of each provider still asks for its own list only."""
+    union, shared = dict(wanted), []
+    for other in APPS:
+        if other is app or environ.get(f"{other.prefix}GITHUB_APP_ID", "").strip() != app_id:
+            continue
+        try:
+            theirs = parse_permissions(environ.get(f"{other.prefix}GITHUB_APP_PERMISSIONS", ""), other.prefix)
+        except (TokenError, ValueError, KeyError):
+            continue
+        most = other.most
+        if most is not None and any(LEVELS[v] > LEVELS.get(most.get(k, ""), 0) for k, v in theirs.items()):
+            continue
+        for k, v in theirs.items():
+            if LEVELS[v] > LEVELS.get(union.get(k, ""), 0):
+                union[k] = v
+        shared.append(other.provider)
+    return union, shared
+
+
 def installation_token(
-    api: str, app_id: str, key_file: str, repository: str, wanted: dict, now: int, label: str = ""
+    api: str,
+    app_id: str,
+    key_file: str,
+    repository: str,
+    wanted: dict,
+    now: int,
+    label: str = "",
+    allowed: dict | None = None,
 ) -> dict:
     """A token for the repositories of `repository` (owner/name, or several of one owner, comma separated)."""
     repositories = [r.strip() for r in repository.split(",") if r.strip()]
@@ -196,7 +234,7 @@ def installation_token(
     installation_id = installation.get("id")
     if not isinstance(installation_id, int):
         raise TokenError(f"no installation of the App on {repositories[0]}")
-    missing = drift_check(app, installation, wanted, label)
+    missing = drift_check(app, installation, wanted, label, allowed)
     if missing:
         raise TokenError(
             f"the App has less than git asks ({', '.join(missing)}): no token. "
@@ -243,13 +281,16 @@ def mint(environ: dict[str, str], now: int | None = None, app: App | None = None
             raise TokenError(
                 f"{p}GITHUB_APP_PERMISSIONS asks for more than the {app.provider} App may have: {','.join(over)}"
             )
+    allowed, shared = shared_list(environ, app, app_id, wanted)
     key_file = environ.get(f"{p}GITHUB_APP_KEY_FILE", app.key_file)
     api = environ.get("GITHUB_API_URL", "https://api.github.com")
     label = f" provider={app.provider}" if p else ""
+    if shared:
+        label += f" shared={','.join(shared)}"
     name = f" ({app.provider})" if p else ""
     try:
         out = installation_token(
-            api, app_id, key_file, repository, wanted, int(time.time() if now is None else now), label
+            api, app_id, key_file, repository, wanted, int(time.time() if now is None else now), label, allowed
         )
     except (OSError, subprocess.SubprocessError) as e:
         raise TokenError(str(e)) from e

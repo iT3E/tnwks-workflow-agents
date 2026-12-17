@@ -33,7 +33,9 @@ Rules that hold for each change:
 - **No credential reaches a sandbox.** The run job passes non-secret
   variables only (`AGENT_ENV_*`, and it refuses a name that looks like a
   credential); each credential comes through a provider of the sandbox
-  gateway.
+  gateway. The privacy terms are no sandbox variable either: the run job
+  sends its own `PRIVACY_TERMS` in the body of the request
+  (`privacy_terms`), and logs them nowhere.
 - **A new agent** is one package in `src/agents/`, one line in
   `src/agents/__init__.py`, and one case in `tests/support/cases.py`
   (`test_contract.py` fails without it). Its Job template and provider go
