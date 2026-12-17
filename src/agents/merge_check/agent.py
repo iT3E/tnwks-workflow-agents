@@ -29,8 +29,11 @@ Environment:
     MERGE_CHECK_AGENT_APPS            the logins of the agent Apps whose pull requests it checks
     MERGE_CHECK_OWNER_ID              the numeric id of the user account of the owner
     MERGE_CHECK_APP_ID                the App ID of the reviewer App, to find its own check runs
-    PRIVACY_TERMS                     the privacy terms, in the form of bin/privacy-check
     BETTERLEAKS                       the scanner, default /usr/local/bin/betterleaks
+
+The privacy terms, in the form of bin/privacy-check, come in the body of the request (privacy_terms, see
+BODY_KEYS), from the PRIVACY_TERMS of the run job: never from a variable of the sandbox, which the
+gateway keeps in its store and in the Sandbox record.
 """
 
 import asyncio
@@ -61,8 +64,9 @@ REQUIRED = (
     "MERGE_CHECK_AGENT_APPS",
     "MERGE_CHECK_OWNER_ID",
     "MERGE_CHECK_APP_ID",
-    "PRIVACY_TERMS",
 )
+# The keys of the request body besides input (the contract): the privacy terms, from the run job.
+BODY_KEYS = ("privacy_terms",)
 MAX_DIFF = 60_000
 MAX_FILES = 100
 # A Merge gate run that keeps a model answer whose Merge check run could not be posted: the flags, the
@@ -93,16 +97,23 @@ def check_config() -> None:
     for name in ("MERGE_CHECK_OWNER_ID", "MERGE_CHECK_APP_ID"):
         if not re.fullmatch(r"[1-9][0-9]*", os.environ[name].strip()):
             raise ConfigError(f"{NAME}: {name} is not a number")
-    try:
-        if not scan.read_terms(os.environ["PRIVACY_TERMS"]):
-            raise ValueError("terms")
-    except (ValueError, OSError):
-        raise ConfigError(f"{NAME}: PRIVACY_TERMS is not a list of terms") from None
     if os.environ.get("MODEL_ID", "").strip() not in ("", model.DEFAULT_MODEL_ID):
         want = model.DEFAULT_MODEL_ID
         raise ConfigError(f"{NAME}: the model of the merge check is {want}; MODEL_ID may not name another")
     model.effort()
     model.timeout()
+
+
+def terms_of(raw) -> list[str]:
+    """The privacy terms of the request body. ConfigError, with no text of the value, when there are none
+    or they do not read: the run job sends them (its PRIVACY_TERMS), so a missing list is its config."""
+    try:
+        terms = scan.read_terms(raw) if isinstance(raw, str) and raw.strip() else []
+    except Exception:  # noqa: BLE001  (any fault of the value is a config error that names none of it)
+        terms = []
+    if not terms or not all(isinstance(t, str) and t.strip() for t in terms):
+        raise ConfigError(f"{NAME}: the request has no privacy_terms that read as a list of terms")
+    return terms
 
 
 def code_version() -> str:
@@ -210,14 +221,13 @@ def model_block(pr_id: str, files: list[dict]) -> str:
 
 
 class Run:
-    def __init__(self, gh: Repo, ask=None):
+    def __init__(self, gh: Repo, terms: list[str], ask=None):
         self.gh = gh
         self.ask = ask or model.ask
         self.tmp: list = []
         self.owner_id = int(os.environ["MERGE_CHECK_OWNER_ID"])
         self.app_id = int(os.environ["MERGE_CHECK_APP_ID"])
         self.apps = csv("MERGE_CHECK_AGENT_APPS")
-        terms = scan.read_terms(os.environ["PRIVACY_TERMS"])
         self.terms = scan.patterns(terms)
         # A hash of the terms, never the terms: a new list decides each open head again (rule 6).
         self.terms_hash = hashlib.sha256("\n".join(sorted(terms)).encode()).hexdigest()
@@ -739,9 +749,9 @@ def error_name(e: BaseException) -> str:
     return f"{type(e).__name__}{where}"
 
 
-def run_repo(repo: str, ask=None) -> list[dict]:
+def run_repo(repo: str, terms: list[str], ask=None) -> list[dict]:
     gh = Repo(os.environ.get("GITHUB_API_URL", "https://api.github.com"), os.environ["GITHUB_TOKEN"], repo)
-    run = Run(gh, ask)
+    run = Run(gh, terms, ask)
     try:
         heads = []
         for pr in run.pulls():
@@ -762,13 +772,14 @@ def run_repo(repo: str, ask=None) -> list[dict]:
             shutil.rmtree(root, ignore_errors=True)
 
 
-async def invoke(payload: dict) -> dict:
+async def invoke(payload: dict, privacy_terms: str | None = None) -> dict:
     check_config()
+    terms = terms_of(privacy_terms)
     repos = parse_input(payload)
     heads, errors = [], []
     for repo in repos:
         try:
-            heads += await asyncio.to_thread(run_repo, repo)
+            heads += await asyncio.to_thread(run_repo, repo, terms)
         except GitHubError as e:
             errors.append(f"{repo}: {e}")
         except Exception as e:  # noqa: BLE001  (one repository must not stop the others)

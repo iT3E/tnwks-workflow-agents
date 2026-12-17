@@ -43,6 +43,9 @@ PROVIDER_ENV = {"model-gateway": "MODEL_GATEWAY_KEY", "github-reviewer": "GITHUB
 
 def main(argv: list[str]) -> int:
     state = Path(os.environ["FAKE_OPENSHELL_STATE"])
+    if "PRIVACY_TERMS" in os.environ:  # the run job gives it to no child process
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "cli-had-privacy-terms").write_text("")
     state.mkdir(parents=True, exist_ok=True)
     mode = os.environ.get("FAKE_OPENSHELL_MODE", "").split()
     with open(state / "calls.jsonl", "a") as f:
@@ -84,7 +87,12 @@ def main(argv: list[str]) -> int:
         records = state / "records"
         records.mkdir(exist_ok=True)
         rec = record(name)
+        # As the gateway does: the variables of the sandbox are in its record.
+        variables = [args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--env"]
+        rec.setdefault("spec", {})["env"] = [{"name": k, "value": v} for k, v in variables]
         (records / f"{rec['metadata']['name']}.json").write_text(json.dumps(rec))
+        with open(state / "records.jsonl", "a") as f:
+            f.write(json.dumps(rec) + "\n")
         return 0
     if args[:2] == ["forward", "start"]:
         child = subprocess.Popen(["sleep", "600"], start_new_session=True)  # inherits stdout and stderr

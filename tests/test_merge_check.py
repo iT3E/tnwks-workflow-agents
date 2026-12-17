@@ -65,10 +65,12 @@ class Base(unittest.TestCase):
         env = mock.patch.dict(os.environ, self.case.env() | {"BETTERLEAKS": "/bin/true"})
         env.start()
         self.addCleanup(env.stop)
+        # The privacy terms of the request body (privacy_terms), as the run job sends them.
+        self.terms = scan.read_terms(PRIVACY_TERM)
 
     def run_once(self, ask: Ask | None = None) -> tuple[dict, Ask]:
         ask = ask or Ask()
-        heads = agent.run_repo(fm.REPO, ask=ask)
+        heads = agent.run_repo(fm.REPO, self.terms, ask=ask)
         self.assertEqual(len(heads), 1, heads)
         return heads[0], ask
 
@@ -120,7 +122,7 @@ class ModelTier(Base):
         self.assertEqual(len(self.gh.check_posts()), 1)
 
     def test_a_pull_request_of_a_person_is_not_handled(self):
-        heads = agent.run_repo(fm.REPO, ask=Ask())
+        heads = agent.run_repo(fm.REPO, self.terms, ask=Ask())
         self.assertEqual([h["pr"] for h in heads], [fm.NUMBER])
 
     def test_a_flag_sends_the_head_to_the_owner_with_the_flag(self):
@@ -904,6 +906,15 @@ class MainInputs(Base):
         self.assertEqual(head["gate"], "success", head)
         self.assertEqual(ask.texts, [])
 
+    def test_a_new_file_under_an_optional_path_is_in_the_hard_tier(self):
+        text = fm.TIERS.replace("[hard]\n", '[hard]\noptional_paths = ["prompts/"]\n', 1)
+        self.gh.main = self.gh.main | {tiers.PATH: text}
+        self.gh.files = [fm.file_entry("prompts/review.md", "@@ -0,0 +1 @@\n+text", status="added")]
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], "action_required", head)
+        self.assertIn("rule 4: the hard tier: prompts/review.md", head["reason"])
+        self.assertEqual(ask.texts, [])
+
     def test_a_new_version_of_the_code_decides_again(self):
         self.run_once()
         with mock.patch.object(agent, "CODE_VERSION", "another"):
@@ -1027,7 +1038,7 @@ class OneHeadFails(Base):
         self.ask = Ask(answer(pr=f"{fm.REPO}#{self.second['number']}"))
 
     def test_the_head_goes_to_the_owner_and_the_next_head_still_gets_its_gate(self):
-        heads = agent.run_repo(fm.REPO, ask=self.ask)
+        heads = agent.run_repo(fm.REPO, self.terms, ask=self.ask)
         self.assertEqual([h["pr"] for h in heads], [fm.NUMBER, self.second["number"]])
         first, second = heads
         self.assertEqual(first["gate"], "action_required")
@@ -1045,8 +1056,28 @@ class OneHeadFails(Base):
     def test_the_run_ends_as_failed_after_each_head_has_its_gate(self):
         with mock.patch.object(agent.model, "ask", self.ask):
             with self.assertRaisesRegex(RuntimeError, r"1 head\(s\) had an error: .*#7 \(KeyError"):
-                asyncio.run(merge_check.invoke({"repos": [fm.REPO]}))
+                asyncio.run(merge_check.invoke({"repos": [fm.REPO]}, privacy_terms=PRIVACY_TERM))
         self.assertEqual(len(self.gh.gates()), 2)
+
+
+class TermsFromTheRequest(Base):
+    """The privacy terms come in the body of the request (privacy_terms), from the run job: never from a
+    variable of the sandbox, which the gateway keeps in the Sandbox record."""
+
+    def test_the_terms_of_the_request_hold_a_head(self):
+        terms = f"{PRIVACY_TERM}\nhelmrelease\n"
+        with mock.patch.object(agent.model, "ask", Ask()):
+            out = asyncio.run(merge_check.invoke({"repos": [fm.REPO]}, privacy_terms=terms))
+        self.assertIn("rule 6: the scan found a privacy term", out["heads"][0]["reason"])
+
+    def test_no_terms_in_the_request_is_a_config_error_that_names_no_value(self):
+        marker = "zq-not-a-term-list"
+        with mock.patch.dict(os.environ, {"PRIVACY_TERMS": marker}):
+            for raw in (None, "", "\n", 5, ["x"], f"privacy-terms:{marker}"):
+                with self.subTest(raw=raw), self.assertRaises(ConfigError) as caught:
+                    asyncio.run(merge_check.invoke({"repos": [fm.REPO]}, privacy_terms=raw))
+                self.assertNotIn(marker, str(caught.exception))
+        self.assertEqual(self.gh.gates(), [])
 
 
 class ScanBeforeReuse(Base):
@@ -1055,7 +1086,7 @@ class ScanBeforeReuse(Base):
     def test_a_new_privacy_term_holds_a_head_that_has_an_answer(self):
         head, ask = self.run_once()
         self.assertEqual((head["gate"], len(ask.texts)), ("success", 1))
-        with mock.patch.dict(os.environ, {"PRIVACY_TERMS": f"{PRIVACY_TERM}\nhelmrelease\n"}):
+        with mock.patch.object(self, "terms", scan.read_terms(f"{PRIVACY_TERM}\nhelmrelease\n")):
             head, ask = self.run_once()
         self.assertEqual(head["gate"], "action_required")
         self.assertIn("rule 6: the scan found a privacy term", head["reason"])
@@ -1067,7 +1098,7 @@ class ScanBeforeReuse(Base):
 
     def test_a_new_list_of_terms_decides_each_head_again_and_keeps_no_term(self):
         self.run_once()
-        with mock.patch.dict(os.environ, {"PRIVACY_TERMS": f"{PRIVACY_TERM}\nanother-term\n"}):
+        with mock.patch.object(self, "terms", scan.read_terms(f"{PRIVACY_TERM}\nanother-term\n")):
             head, ask = self.run_once()
         self.assertEqual(head["result"], "success")
         self.assertEqual(ask.texts, [])
@@ -1136,7 +1167,7 @@ class KeptAnswer(Base):
     def test_a_rule_6_hold_keeps_the_answer_with_no_second_call(self):
         self.gh.fail_check_posts = 1
         self.run_once()
-        with mock.patch.dict(os.environ, {"PRIVACY_TERMS": f"{PRIVACY_TERM}\nhelmrelease\n"}):
+        with mock.patch.object(self, "terms", scan.read_terms(f"{PRIVACY_TERM}\nhelmrelease\n")):
             head, ask = self.run_once()
             self.assertIn("rule 6", head["reason"])
             self.assertEqual(ask.texts, [])
@@ -1213,7 +1244,7 @@ class KeptAnswer(Base):
         self.gh.fail_check_posts = 1
         with mock.patch.object(agent.model, "ask", Ask()):
             with self.assertRaisesRegex(RuntimeError, r"1 head\(s\) had an error: .*#7 \(the post of the Merge check"):
-                asyncio.run(merge_check.invoke({"repos": [fm.REPO]}))
+                asyncio.run(merge_check.invoke({"repos": [fm.REPO]}, privacy_terms=PRIVACY_TERM))
         self.assertEqual(len(self.gh.gates()), 1)
 
 
@@ -1384,6 +1415,21 @@ class Units(unittest.TestCase):
             with self.subTest(why), self.assertRaises(tiers.TierError):
                 tiers.parse(text, files)
 
+    def test_an_optional_pattern_may_match_no_file_and_a_plain_one_may_not(self):
+        files = set(fm.MAIN_FILES)
+        text = fm.TIERS.replace("[hard]\n", '[hard]\noptional_paths = ["prompts/", "**/skills/"]\n', 1)
+        found = tiers.parse(text, files)
+        self.assertTrue(any(tiers.matches(p, "prompts/review.md") for p in found.paths))
+        self.assertTrue(any(tiers.matches(p, "a/skills/x/SKILL.md") for p in found.paths))
+        for why, bad in {
+            "a plain pattern that matches no file": fm.TIERS.replace('  ".github/",', '  ".github/",\n  "prompts/",', 1),
+            "a bad pattern": '[hard]\noptional_paths = ["../x"]\n',
+            "not a list": '[hard]\noptional_paths = "prompts/"\n',
+            "in both lists": fm.TIERS.replace("[hard]\n", '[hard]\noptional_paths = [".github/"]\n', 1),
+        }.items():
+            with self.subTest(why), self.assertRaises(tiers.TierError):
+                tiers.parse(bad, files)
+
     def test_the_prompt_is_appendix_b(self):
         text = prompt.text("example-gitops")
         first = "You are the merge check of the example-gitops repository. Do not use any tool."
@@ -1457,13 +1503,12 @@ class Config(unittest.TestCase):
             "MERGE_CHECK_AGENT_APPS": fm.AGENT_APP,
             "MERGE_CHECK_OWNER_ID": "1",
             "MERGE_CHECK_APP_ID": "2",
-            "PRIVACY_TERMS": "term",
         }
         with mock.patch.dict(os.environ, good, clear=True):
             merge_check.check_config()
         with mock.patch.dict(os.environ, good | {"MODEL_ID": "agents-workflows"}, clear=True):
             merge_check.check_config()
-        bad = {"PRIVACY_TERMS": "", "MERGE_CHECK_OWNER_ID": "me", "MERGE_CHECK_EFFORT": "huge", "MODEL_ID": "another"}
+        bad = {"MERGE_CHECK_OWNER_ID": "me", "MERGE_CHECK_EFFORT": "huge", "MODEL_ID": "another"}
         for name, value in bad.items():
             with self.subTest(name), mock.patch.dict(os.environ, good | {name: value}, clear=True):
                 with self.assertRaises(ConfigError):
@@ -1478,7 +1523,7 @@ class TheOneModelCall(unittest.TestCase):
             env = case.env()
             del env["MODEL_ID"]
             with mock.patch.dict(os.environ, env):
-                out = asyncio.run(merge_check.invoke(case.good_input()))
+                out = asyncio.run(merge_check.invoke(case.good_input(), **case.extras()))
             self.assertEqual(out["heads"][0]["gate"], "success", out)
             bodies = [json.loads(r["body"]) for r in case.model.requests]
         self.assertEqual(len(bodies), 1)
@@ -1495,7 +1540,7 @@ class TheOneModelCall(unittest.TestCase):
         case = MergeCheckCase()
         with case.running():
             with mock.patch.dict(os.environ, case.env() | {"MODEL_GATEWAY_URL": "http://127.0.0.1:9"}):
-                out = asyncio.run(merge_check.invoke(case.good_input()))
+                out = asyncio.run(merge_check.invoke(case.good_input(), **case.extras()))
         self.assertEqual(out["heads"][0]["gate"], "action_required")
         self.assertIn("rule 7", out["heads"][0]["reason"])
 

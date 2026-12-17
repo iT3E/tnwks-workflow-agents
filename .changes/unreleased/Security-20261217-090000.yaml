@@ -1,0 +1,3 @@
+kind: Security
+body: 'The run job sends its PRIVACY_TERMS (from a Secret) in the body of the request to the sandbox as privacy_terms, and the merge check reads the terms only from there, so they are on no command line of the OpenShell CLI, in no store of the gateway and in no Sandbox record. AGENT_ENV_PRIVACY_TERMS is refused'
+time: 2026-12-17T09:00:00.000000+00:00

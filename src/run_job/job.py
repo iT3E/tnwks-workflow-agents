@@ -25,6 +25,9 @@ Environment (the Job template of each agent sets them; the run receiver adds RUN
     SANDBOX_PROVIDERS           the providers of the agent, comma separated
     SANDBOX_CPU, SANDBOX_MEMORY optional limits of the sandbox
     AGENT_ENV_<NAME>            sets <NAME> in the sandbox. Never a credential
+    PRIVACY_TERMS               optional, from a Secret: the privacy terms of the merge check. Sent in the
+                                body of POST /invocations as privacy_terms, never as a sandbox variable or
+                                a command argument, never logged, and given to no child process
     OPENSHELL_GATEWAY_URL       the sandbox gateway, https://<service>.<namespace>.svc.cluster.local:8080
     OPENSHELL_MTLS_DIR          the client certificate: ca.crt, tls.crt, tls.key. Default /etc/openshell/mtls
     OPENSHELL_GATEWAY_NAME      the name of the gateway for the CLI. Default workflows
@@ -56,6 +59,11 @@ log = logging.getLogger("run_job")
 AGENT_COMMAND = ["python3", "/app/src/entrypoint.py", "serve"]
 ENV_PREFIX = "AGENT_ENV_"
 SECRET_WORDS = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE", re.IGNORECASE)
+# A variable of the run job that goes in the body of POST /invocations, by its key there, and nowhere
+# else. A sandbox variable is on the command line of the CLI, in the store of the gateway and in the
+# Sandbox record, so AGENT_ENV_<NAME> is refused for each, and no child process of the run job gets it.
+BODY_VARIABLES = {"PRIVACY_TERMS": "privacy_terms"}
+MAX_BODY_VARIABLE = 64 * 1024
 # The name of a run sandbox (names.py); the tests and the sweep read these here too.
 MAX_NAME_LENGTH = names.MAX_NAME_LENGTH
 NAME_PATTERN = names.NAME_PATTERN
@@ -82,6 +90,8 @@ def agent_env(environ: dict[str, str], agent: str) -> dict[str, str]:
         name = key[len(ENV_PREFIX) :]
         if not re.match(r"^[A-Z_][A-Z0-9_]*$", name):
             raise ConfigError(f"{key}: not a variable name")
+        if name in BODY_VARIABLES:
+            raise ConfigError(f"{key}: {name} goes to the run job, which sends it in the body of the request")
         if SECRET_WORDS.search(name):
             raise ConfigError(f"{key}: a credential goes to a sandbox through a provider, not a variable")
         if "\n" in value or len(value.encode()) > 8192:
@@ -115,6 +125,14 @@ class Config:
         self.cpu = environ.get("SANDBOX_CPU", "")
         self.memory = environ.get("SANDBOX_MEMORY", "")
         self.env = agent_env(environ, self.agent)
+        # The values of the body besides the input: never logged, never a variable of the sandbox.
+        self.body: dict[str, str] = {}
+        for name, key in BODY_VARIABLES.items():
+            value = environ.get(name, "")
+            if len(value.encode()) > MAX_BODY_VARIABLE:
+                raise ConfigError(f"{name}: more than {MAX_BODY_VARIABLE // 1024} KiB")
+            if value.strip():
+                self.body[key] = value
         self.gateway_url = need("OPENSHELL_GATEWAY_URL")
         self.mtls_dir = environ.get("OPENSHELL_MTLS_DIR", "/etc/openshell/mtls")
         self.gateway = environ.get("OPENSHELL_GATEWAY_NAME", "workflows")
@@ -138,9 +156,9 @@ def wait_ready(base: str, timeout: float) -> None:
             time.sleep(1)
 
 
-def invoke(base: str, payload: dict, timeout: float) -> tuple[int, dict]:
+def invoke(base: str, payload: dict, timeout: float, extra: dict | None = None) -> tuple[int, dict]:
     with httpx.Client(timeout=httpx.Timeout(timeout, connect=10)) as http:
-        r = http.post(f"{base}/invocations", json={"input": payload})
+        r = http.post(f"{base}/invocations", json={"input": payload} | (extra or {}))
     try:
         body = r.json()
     except ValueError:
@@ -172,7 +190,7 @@ def run(cfg: Config, cli: OpenShell, now: float) -> tuple[int, dict]:
         wait_ready(base, cfg.ready_timeout)
         log.info("sandbox %s is ready after %.0f s", name, time.time() - now)
         try:
-            status, body = invoke(base, cfg.input, cfg.run_timeout)
+            status, body = invoke(base, cfg.input, cfg.run_timeout, cfg.body)
         except httpx.TimeoutException:
             code, out["status"], out["error"] = 4, result.TIMED_OUT, f"no answer in {cfg.run_timeout:.0f} s"
         else:
@@ -230,6 +248,8 @@ def main() -> int:
     except ConfigError as e:
         print(result.line({"status": result.FAILED, "error": f"run job config: {e}"}), flush=True)
         return 2
+    for name in BODY_VARIABLES:
+        os.environ.pop(name, None)  # no child process (the CLI, the port forward) gets it
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     code, out = run(cfg, OpenShell(cfg.binary, cfg.gateway), now)

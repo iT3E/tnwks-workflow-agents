@@ -6,6 +6,8 @@ A package gives:
     check_config() -> None        raises contract.ConfigError when the environment is not complete
     async invoke(input) -> dict   one run: the `input` object of the contract in, the `output` object out.
                                   Raises contract.InputError for an input that is not valid.
+    BODY_KEYS                     optional: the keys of the request body besides `input` that invoke takes
+                                  as keyword arguments, each a text (the merge check: privacy_terms)
 
 A new agent is one more package here and one more line in AGENTS.
 """

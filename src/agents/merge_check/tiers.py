@@ -6,6 +6,7 @@ can not change its own tier.
 
     [hard]
     paths = ["dir/", "**/NAME", "a/*/b/"]   # path patterns
+    optional_paths = ["prompts/"]          # path patterns that may match no file yet
     [[hard.blocks]]                          # a marked block of a file
     path = "file"
     begin = "# BEGIN marker"
@@ -20,7 +21,10 @@ A pattern that ends in `/` is a folder. A `*` matches one part of a path. A
 pattern that starts with `**/` matches in any folder. A pattern, a block or
 an exception that matches no file of the default branch is an error, so a
 rename can not drop a hard path in silence. Each error sends each head of the
-repository to the owner.
+repository to the owner. A pattern of hard.optional_paths may match no file:
+it is for a path that does not exist yet (a prompt file, a skills/ folder),
+which is in the hard tier from the day it is added. A typo there is not
+caught, so a path that exists goes in hard.paths.
 
 No I/O here: the caller reads the file, the tree and the texts.
 """
@@ -106,13 +110,22 @@ def parse(text: str, main_paths: set[str], main_text=None) -> Tiers:
     if set(data) - known:
         raise TierError(f"{PATH}: unknown tables {sorted(set(data) - known)}")
     hard = data.get("hard")
-    if not isinstance(hard, dict) or set(hard) - {"paths", "blocks", "content"}:
-        raise TierError(f"{PATH}: [hard] must hold paths, blocks and content only")
+    if not isinstance(hard, dict) or set(hard) - {"paths", "optional_paths", "blocks", "content"}:
+        raise TierError(f"{PATH}: [hard] must hold paths, optional_paths, blocks and content only")
     tiers = Tiers()
     tiers.paths = _strings(hard.get("paths", []), "hard.paths")
     for p in tiers.paths:
         if not any(matches(p, m) for m in main_paths):
-            raise TierError(f"{PATH}: the pattern {p!r} matches no file of the default branch")
+            raise TierError(
+                f"{PATH}: the pattern {p!r} matches no file of the default branch"
+                " (a path that does not exist yet goes in hard.optional_paths)"
+            )
+    optional = _strings(hard.get("optional_paths", []), "hard.optional_paths")
+    for p in optional:
+        pattern_regex(p)
+        if p in tiers.paths:
+            raise TierError(f"{PATH}: the pattern {p!r} is in hard.paths and in hard.optional_paths")
+    tiers.paths = tiers.paths + optional
     for b in hard.get("blocks", []):
         if not isinstance(b, dict) or set(b) != {"path", "begin", "end"} or not all(
             isinstance(v, str) and v for v in b.values()
