@@ -15,7 +15,7 @@ can not change its own tier.
     rules = ["sops", "link_or_submodule", "path_out_of_folder", "unparsed_yaml"]
     [[exceptions]]                           # a file that leaves the hard tier on a proof
     path = "pattern"
-    proof = "classlist" | "number_keys"
+    proof = "classlist" | "number_keys" | "state_move"
 
 A pattern that ends in `/` is a folder. A `*` matches one part of a path. A
 pattern that starts with `**/` matches in any folder. A pattern, a block or
@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 
 PATH = ".github/merge-tiers.toml"
 CONTENT_RULES = ("sops", "link_or_submodule", "path_out_of_folder", "unparsed_yaml")
-PROOFS = ("classlist", "number_keys")
+PROOFS = ("classlist", "number_keys", "state_move")
 LINK_MODES = ("120000", "160000")
 # Encrypted content in the formats of SOPS: a value of YAML or JSON, a line of
 # a dotenv file, a section of an INI file, and the top-level sops key of a

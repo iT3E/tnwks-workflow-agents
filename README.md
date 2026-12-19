@@ -394,8 +394,8 @@ check, with a retry), and the run ends as failed so the alert fires.
 The tier file is `.github/merge-tiers.toml` of the default branch (never of
 the head): `[hard] paths` and `optional_paths`, `[[hard.blocks]]` (a file and two marker lines),
 `[hard.content] rules` (`sops`, `link_or_submodule`, `path_out_of_folder`,
-`unparsed_yaml`) and `[[exceptions]]` with the proof `number_keys` or
-`classlist`. The `classlist` exception needs a third key, `script`: the path
+`unparsed_yaml`) and `[[exceptions]]` with the proof `number_keys`, `classlist` or
+`state_move`. The `classlist` exception needs a third key, `script`: the path
 of the generator on the default branch, which the proof runs. A pattern, a
 block, an exception or a `script` that matches no file of the default branch
 is an error. A pattern of `optional_paths` may match no file: it is for a
@@ -409,6 +409,18 @@ path = "kubernetes/apps/flux-system/admission/app/policy.yaml"
 proof = "classlist"
 script = "kubernetes/apps/flux-system/admission/classlist.py"
 ```
+
+The proof `state_move` reads the file as TOML at the base and the head and
+passes one change of the state move of a Terraform root, nothing else
+(comments may change). In a step file (top keys `roots` and `step`): one new
+`[[step]]` with only `id`, `kind = "move"` and `root`, for a root with no
+`version_id`, which may take the place of a move step that has no `done`; or
+the handoff record of one root, which adds its `version_id` (`sv-...`) and
+`sha256` and adds `done` (the link of an Actions run) to its move step. In a
+domain file (top key `groups`): the `backend` of one
+`groups.terraform.<name>` goes from `local` to `move`, from `move` to `local`
+or from `move` to `state-admin`. Any other change fails the proof, and the
+file stays in the hard tier. The model still reads the change.
 
 The top-level key `build_success_workflow` names the workflow file of the CI
 run whose job `Build Success` proof 3 counts: a file directly under

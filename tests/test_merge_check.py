@@ -1569,5 +1569,114 @@ class TheOneModelCall(unittest.TestCase):
         self.assertIn("rule 7", out["heads"][0]["reason"])
 
 
+SHA_A, SHA_B = "0" * 64, "1" * 64
+BUCKET = 'bucket = "example-state"'
+ALPHA = 'workspace = "alpha"\nevidence = "local-ci"'
+RUN_2 = "https://github.com/example/ops/actions/runs/2"
+STEPS = f"""\
+organization = "example"
+{BUCKET}
+
+[roots."prod/alpha"]
+{ALPHA}
+
+[roots."prod/beta"]
+workspace = "beta"
+evidence = "local-ci"
+version_id = "sv-abc123"
+sha256 = "{SHA_A}"
+
+[[step]]
+id = "move-beta"
+done = "https://github.com/example/ops/actions/runs/1"
+kind = "move"
+root = "prod/beta"
+"""
+
+
+def _step(sid, kind="move", root="prod/alpha", extra=""):
+    return f'\n[[step]]\nid = "{sid}"\nkind = "{kind}"\nroot = "{root}"\n{extra}'
+
+
+MOVE = STEPS + _step("move-alpha")
+HANDOFF = MOVE.replace(ALPHA, f'{ALPHA}\nversion_id = "sv-def456"\nsha256 = "{SHA_B}"').replace(
+    'id = "move-alpha"\n', f'id = "move-alpha"\ndone = "{RUN_2}"\n'
+)
+GAMMA = '[groups.other.gamma]\nbackend = "local"'
+DOMAINS = f"""\
+[groups.terraform.alpha]
+root = "prod/alpha"
+backend = "local"
+plan_role = "alpha-plan"
+
+[groups.terraform.beta]
+root = "prod/beta"
+backend = "move"
+
+{GAMMA}
+"""
+
+
+class StateMove(unittest.TestCase):
+    def check(self, base, head):
+        return proofs.state_move(base, head).status
+
+    def test_the_proof_name(self):
+        self.assertIn("state_move", tiers.PROOFS)
+
+    def test_the_steps_that_pass(self):
+        for why, (base, head) in {
+            "a new move step": (STEPS, MOVE),
+            "a handoff record": (MOVE, HANDOFF),
+            "a comment": (STEPS, "# a note\n" + STEPS),
+            "a retry under a new id": (MOVE, MOVE.replace('"move-alpha"', '"move-alpha-2"')),
+        }.items():
+            with self.subTest(why):
+                self.assertEqual(self.check(base, head), proofs.PASS, proofs.state_move(base, head).reason)
+
+    def test_the_steps_that_fail(self):
+        no_done = HANDOFF.replace(f'done = "{RUN_2}"\n', "")
+        for why, (base, head) in {
+            "a step of another kind": (STEPS, STEPS + _step("x", kind="step0")),
+            "a move of a moved root": (STEPS, STEPS + _step("x", root="prod/beta")),
+            "a move of no root": (STEPS, STEPS + _step("x", root="prod/none")),
+            "an extra key": (STEPS, STEPS + _step("move-alpha", extra='after = "x"\n')),
+            "two new steps": (STEPS, MOVE + _step("move-alpha-b")),
+            "the bucket": (STEPS, MOVE.replace(BUCKET, 'bucket = "other"')),
+            "the evidence": (STEPS, MOVE.replace(ALPHA, 'workspace = "alpha"\nevidence = "remote-hand"')),
+            "a done step goes": (STEPS, STEPS.split("[[step]]")[0]),
+            "a handoff with no done": (MOVE, no_done),
+            "a done that is no run link": (MOVE, HANDOFF.replace(RUN_2, "https://example.com/x")),
+            "a bad version id": (MOVE, HANDOFF.replace("sv-def456", "v1")),
+            "a change after the move": (STEPS, STEPS.replace('workspace = "beta"', 'workspace = "gamma"')),
+            "a move and a handoff in one": (STEPS, HANDOFF),
+            "a new root": (STEPS, STEPS + '\n[roots."prod/new"]\nworkspace = "n"\n'),
+            "not TOML": (STEPS, "["),
+            "a repeated key": (STEPS, STEPS.replace(BUCKET, BUCKET + '\nbucket = "x"')),
+        }.items():
+            with self.subTest(why):
+                self.assertEqual(self.check(base, head), proofs.FAIL, why)
+        self.assertEqual(self.check(None, STEPS), proofs.FAIL)
+
+    def test_the_backends(self):
+        alpha = 'root = "prod/alpha"\nbackend = "{}"'
+        beta = 'root = "prod/beta"\nbackend = "{}"'
+        local, move = alpha.format("local"), beta.format("move")
+        both = DOMAINS.replace(local, alpha.format("move")).replace(move, beta.format("local"))
+        for why, (head, want) in {
+            "local to move": (DOMAINS.replace(local, alpha.format("move")), proofs.PASS),
+            "move to local": (DOMAINS.replace(move, beta.format("local")), proofs.PASS),
+            "move to state-admin": (DOMAINS.replace(move, beta.format("state-admin")), proofs.PASS),
+            "a comment": ("# a note\n" + DOMAINS, proofs.PASS),
+            "local to state-admin": (DOMAINS.replace(local, alpha.format("state-admin")), proofs.FAIL),
+            "a role": (DOMAINS.replace('"alpha-plan"', '"other-plan"'), proofs.FAIL),
+            "two backends": (both, proofs.FAIL),
+            "a new key": (DOMAINS.replace('"alpha-plan"', '"alpha-plan"\nx = 1'), proofs.FAIL),
+            "another group": (DOMAINS.replace(GAMMA, GAMMA.replace("local", "move")), proofs.FAIL),
+        }.items():
+            with self.subTest(why):
+                self.assertEqual(self.check(DOMAINS, head), want, proofs.state_move(DOMAINS, head).reason)
+
+
 if __name__ == "__main__":
     unittest.main()

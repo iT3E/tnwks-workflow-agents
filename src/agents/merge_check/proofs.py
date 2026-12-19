@@ -4,6 +4,13 @@ number_keys: the agent config reads as JSON at the base and the head, has the
 same keys and list lengths, and each leaf that changes is on NUMBER_KEYS and
 is a number at both.
 
+state_move: one change of the state move of a Terraform root, read as TOML at the base and the
+head (comments may change). A step file (top keys roots and step): one new move step (id, kind
+"move", root) of a root that has not moved, which may take the place of a move step with no done;
+or the handoff record of one root (its version_id and sha256, and done, the link of an Actions run,
+on its move step). A domain file (top key groups): the backend of one groups.terraform.<name> goes
+from local to move, from move to local, or from move to state-admin. Nothing else.
+
 classlist: the made class lists of the Flux admission policy.
   1. The text outside the blocks of classlist.py is the same at the base and the head.
   2. "classlist.py check" of the default branch passes on the tree of the head.
@@ -20,10 +27,12 @@ script of the default branch runs over it as data, in a child process.
 import io
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -319,3 +328,144 @@ def classlist(
         # A class app can move to a model-tier folder under a new name; a new Kustomization stays with the owner.
         return Proof(FAIL, f"classlist: the head adds the Flux Kustomization {', '.join(new[:5])}")
     return Proof(PASS, "classlist: the made lists are the lists of the head, and each name that leaves is gone")
+
+
+# ---- state_move
+
+STEP_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+VERSION_ID = re.compile(r"sv-[A-Za-z0-9]{1,64}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+RUN_LINK = re.compile(r"https://github\.com/[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/actions/runs/[0-9]{1,20}")
+BACKEND_MOVES = {("local", "move"), ("move", "local"), ("move", "state-admin")}
+
+
+def _table(value, what: str) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} is not a table")
+    return value
+
+
+def _same_but(a: dict, b: dict, added: set[str], what: str) -> None:
+    """b is a with exactly the keys of added more, and each other value the same."""
+    if set(b) - set(a) != added or set(a) - set(b) or any(a[k] != b[k] for k in a):
+        raise ValueError(f"{what} changed other than by {', '.join(sorted(added))}")
+
+
+def _handed(roots_a: dict, roots_b: dict) -> list[str]:
+    """The roots whose handoff record the change adds (version_id and sha256)."""
+    if set(roots_a) != set(roots_b):
+        raise ValueError("the list of roots changed")
+    out = []
+    for name in sorted(roots_a):
+        ra, rb = _table(roots_a[name], f"roots.{name}"), _table(roots_b[name], f"roots.{name}")
+        if ra == rb:
+            continue
+        if "version_id" in ra:
+            raise ValueError(f"roots.{name} changed after its move")
+        _same_but(ra, rb, {"version_id", "sha256"}, f"roots.{name}")
+        v, s = rb["version_id"], rb["sha256"]
+        if not (isinstance(v, str) and VERSION_ID.fullmatch(v)):
+            raise ValueError(f"roots.{name}: version_id is not of its form")
+        if not (isinstance(s, str) and SHA256.fullmatch(s)):
+            raise ValueError(f"roots.{name}: sha256 is not of its form")
+        out.append(name)
+    return out
+
+
+def _steps(a: dict, b: dict) -> str:
+    if set(a) != set(b):
+        raise ValueError("the top keys changed")
+    for k in a:
+        if k not in ("roots", "step") and a[k] != b[k]:
+            raise ValueError(f"{k} changed")
+    roots_b = _table(b.get("roots", {}), "roots")
+    handed = _handed(_table(a.get("roots", {}), "roots"), roots_b)
+    steps_a, steps_b = a.get("step", []), b.get("step", [])
+    if not isinstance(steps_a, list) or not isinstance(steps_b, list):
+        raise ValueError("step is not a list of tables")
+    for s in steps_a + steps_b:
+        _table(s, "a step")
+        if not isinstance(s.get("id"), str):
+            raise ValueError("a step has no id")
+    ids_a, ids_b = [s["id"] for s in steps_a], [s["id"] for s in steps_b]
+    if len(set(ids_a)) != len(ids_a) or len(set(ids_b)) != len(ids_b):
+        raise ValueError("a repeated step id")
+    new = [s for s in steps_b if s["id"] not in ids_a]
+    gone = [s for s in steps_a if s["id"] not in ids_b]
+    kept_a = [s for s in steps_a if s["id"] in ids_b]
+    kept_b = [s for s in steps_b if s["id"] in ids_a]
+    if [s["id"] for s in kept_a] != [s["id"] for s in kept_b]:
+        raise ValueError("the order of the steps changed")
+    done = []
+    for sa, sb in zip(kept_a, kept_b):
+        if sa == sb:
+            continue
+        if sa.get("kind") != "move" or "done" in sa or not isinstance(sa.get("root"), str):
+            raise ValueError(f"the step {sa['id']} changed")
+        _same_but(sa, sb, {"done"}, f"the step {sa['id']}")
+        if not isinstance(sb["done"], str) or not RUN_LINK.fullmatch(sb["done"]):
+            raise ValueError(f"the step {sa['id']}: done is not the link of a run")
+        done.append(sa["root"])
+    if len(new) > 1:
+        raise ValueError("more than one new step")
+    for s in new:
+        if set(s) != {"id", "kind", "root"} or s["kind"] != "move" or not STEP_ID.fullmatch(s["id"]):
+            raise ValueError(f"the new step {s['id']} is not a move step (id, kind = 'move', root)")
+        r = roots_b.get(s["root"]) if isinstance(s["root"], str) else None
+        if not isinstance(r, dict) or "version_id" in r:
+            raise ValueError(f"the new step {s['id']}: its root is no root that has not moved")
+    for s in gone:
+        if s.get("kind") != "move" or "done" in s or not new or s.get("root") != new[0]["root"]:
+            raise ValueError(f"the step {s['id']} went")
+    if new and (handed or done):
+        raise ValueError("a new step and a handoff record in one change")
+    if sorted(handed) != sorted(done) or len(handed) > 1:
+        raise ValueError("a handoff record marks one root moved and its move step done, together")
+    if new:
+        instead = f", in place of {', '.join(s['id'] for s in gone)}" if gone else ""
+        return f"a new move step of {new[0]['root']}{instead}"
+    if handed:
+        return f"the handoff record of {handed[0]}"
+    return "no change of the data"
+
+
+def _diffs(a, b, path: list[str], out: list) -> None:
+    if isinstance(a, dict) and isinstance(b, dict):
+        if set(a) != set(b):
+            raise ValueError(f"the keys of {'.'.join(path) or 'the top'} changed")
+        for k in a:
+            _diffs(a[k], b[k], [*path, k], out)
+    elif type(a) is not type(b) or a != b:
+        out.append((path, a, b))
+
+
+def _backends(a: dict, b: dict) -> str:
+    out: list = []
+    _diffs(a, b, [], out)
+    if len(out) > 1:
+        raise ValueError(f"{len(out)} values changed, not one backend")
+    for path, x, y in out:
+        where = len(path) == 4 and path[:2] == ["groups", "terraform"] and path[3] == "backend"
+        values = isinstance(x, str) and isinstance(y, str) and (x, y) in BACKEND_MOVES
+        if not (where and values):
+            raise ValueError(f"{'.'.join(path)} changed, not the backend of one Terraform group")
+        return f"the backend of {path[2]}: {x} to {y}"
+    return "no change of the data"
+
+
+def state_move(base: str | None, head: str | None) -> Proof:
+    if base is None or head is None:
+        return Proof(FAIL, "state move: the file is not there at the base and the head")
+    try:
+        a, b = tomllib.loads(base), tomllib.loads(head)
+        if "groups" in a or "groups" in b:
+            what = _backends(a, b)
+        elif "roots" in a or "step" in a:
+            what = _steps(a, b)
+        else:
+            raise ValueError("neither a step file (roots, step) nor a domain file (groups)")
+    except tomllib.TOMLDecodeError:
+        return Proof(FAIL, "state move: not TOML")
+    except (ValueError, TypeError, RecursionError) as e:
+        return Proof(FAIL, f"state move: {e if isinstance(e, ValueError) else type(e).__name__}")
+    return Proof(PASS, f"state move: {what}")

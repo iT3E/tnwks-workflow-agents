@@ -626,6 +626,8 @@ class Run:
         sha = pr["head"]["sha"]
         if ex.proof == "number_keys":
             return proofs.number_keys(f["base"], f["head"])
+        if ex.proof == "state_move":
+            return proofs.state_move(f["base"], f["head"])
 
         def trees():
             import tempfile

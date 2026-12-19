@@ -1,0 +1,3 @@
+kind: Added
+body: "The merge check: the proof state_move takes a state-move step file or domain file out of the hard tier when its only change is one move step of a root that has not moved, the handoff record of one root, or one Terraform backend between local, move and state-admin."
+time: 2026-12-19T22:00:00.000000+00:00
