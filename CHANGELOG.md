@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.6.0 - 2026-12-19
+
+### Added
+
+* The merge check: the proof state_move takes a state-move step file or domain file out of the hard tier when its only change is one move step of a root that has not moved, the handoff record of one root, or one Terraform backend between local, move and state-admin.
+
 ## v0.5.1 - 2026-12-17
 
 ### Fixed
