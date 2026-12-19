@@ -52,7 +52,7 @@ jobs:
       contents: write
       # dispatch build.yaml on the tag
       actions: write
-    uses: iT3E/github-workflows/.github/workflows/release.yaml@678631f376370830c13b3c3dd28ab4e43f5c9b48 # v1.16.0
+    uses: iT3E/github-workflows/.github/workflows/release.yaml@edf53719afce427ef6b6d8793d728ac725856d68 # v1.16.1
     with:
       bump: ${{ inputs.bump || 'auto' }}
       build-workflow: "build.yaml"
