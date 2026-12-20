@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.8.0 - 2026-12-20
+
+### Added
+
+* The providers job takes GITHUB_APP_HELD_PERMISSIONS, the permissions that a GitHub App holds on purpose but no token of it asks for. They are no drift, and no token gets them. Design 0011 v1.3 needs it for the reviewer App, which holds contents write so that GitHub counts its approval.
+
 ## v0.7.1 - 2026-12-20
 
 ### Fixed
