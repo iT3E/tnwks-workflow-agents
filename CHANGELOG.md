@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.7.1 - 2026-12-20
+
+### Fixed
+
+* The token of the provider github-merge-check may now have pull requests write, for the reviews of the merge check on the repositories of MERGE_CHECK_REVIEW_REPOSITORIES (design 0011 v1.3). Before, the providers job refused that list, so the reviews of v0.7.0 could not be posted.
+
 ## v0.7.0 - 2026-12-20
 
 ### Added
