@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.7.0 - 2026-12-20
+
+### Added
+
+* Merge check: on the repositories of MERGE_CHECK_REVIEW_REPOSITORIES the reviewer App reviews each agent head (design 0011 v1.3): an approval with the reasons on a model yes, a comment that says why on each result that goes to the owner, and a dismissal of its approval when a head stops passing.
+
 ## v0.6.2 - 2026-12-20
 
 ### Security
