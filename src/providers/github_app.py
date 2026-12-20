@@ -193,25 +193,46 @@ def drift_check(
     return missing
 
 
+def held_permissions(environ: dict[str, str], prefix: str = "") -> dict[str, str]:
+    """The permissions that the App holds on purpose but no token of it asks for (empty when unset): no
+    drift, and no token gets them. Design 0011 v1.3: the reviewer App holds contents write, so that
+    GitHub counts its approving review, and its tokens still ask for contents read."""
+    text = environ.get(f"{prefix}GITHUB_APP_HELD_PERMISSIONS", "").strip()
+    if not text:
+        return {}
+    try:
+        return parse_permissions(text, prefix)
+    except TokenError as e:
+        raise TokenError(f"{prefix}GITHUB_APP_HELD_PERMISSIONS: {e}") from e
+
+
+def _raise_to(union: dict[str, str], perms: dict[str, str]) -> None:
+    for k, v in perms.items():
+        if LEVELS[v] > LEVELS.get(union.get(k, ""), 0):
+            union[k] = v
+
+
 def shared_list(environ: dict[str, str], app: App, app_id: str, wanted: dict[str, str]) -> tuple[dict, list[str]]:
     """The list that the drift check of this App compares with, and the providers that share it: the
     union of the lists of each provider whose App ID is this one, at the highest level of each name. A
     list that does not parse, or asks for more than its App may have, adds nothing, so its names stay
-    drift. The token of each provider still asks for its own list only."""
+    drift. The held permissions of each (held_permissions) join the union. The token of each provider
+    still asks for its own list only."""
     union, shared = dict(wanted), []
+    _raise_to(union, held_permissions(environ, app.prefix))
     for other in APPS:
         if other is app or environ.get(f"{other.prefix}GITHUB_APP_ID", "").strip() != app_id:
             continue
         try:
             theirs = parse_permissions(environ.get(f"{other.prefix}GITHUB_APP_PERMISSIONS", ""), other.prefix)
+            theirs_held = held_permissions(environ, other.prefix)
         except (TokenError, ValueError, KeyError):
             continue
         most = other.most
         if most is not None and any(LEVELS[v] > LEVELS.get(most.get(k, ""), 0) for k, v in theirs.items()):
             continue
-        for k, v in theirs.items():
-            if LEVELS[v] > LEVELS.get(union.get(k, ""), 0):
-                union[k] = v
+        _raise_to(union, theirs)
+        _raise_to(union, theirs_held)
         shared.append(other.provider)
     return union, shared
 

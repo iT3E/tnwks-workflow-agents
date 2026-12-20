@@ -318,7 +318,12 @@ providers use the same App (`GITHUB_APP_ID` and `MERGE_CHECK_GITHUB_APP_ID`
 the same, written the same way), the drift check of each compares the App
 with the union of the two lists, and its line ends with
 `shared=<the other provider>`: the other list is no drift, a permission
-outside both lists still is, and each token still asks for its own list only. Its list may hold
+outside both lists still is, and each token still asks for its own list only.
+`GITHUB_APP_HELD_PERMISSIONS` (or `MERGE_CHECK_GITHUB_APP_HELD_PERMISSIONS`), optional,
+names the permissions that the App holds on purpose but no token asks for,
+such as `contents:write` for the reviews of design 0011 v1.3 (GitHub counts
+an approving review only from an account with write access). They are no
+drift, and no token gets them. Its list may hold
 no more than `checks:write`, `actions:read`, `contents:read`,
 `pull_requests:write` and `metadata:read` (Actions read is for proof 3 of the
 class lists: the runs and jobs of the CI run of a head. Pull requests write is
