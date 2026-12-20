@@ -320,8 +320,9 @@ with the union of the two lists, and its line ends with
 `shared=<the other provider>`: the other list is no drift, a permission
 outside both lists still is, and each token still asks for its own list only. Its list may hold
 no more than `checks:write`, `actions:read`, `contents:read`,
-`pull_requests:read` and `metadata:read` (Actions read is for proof 3 of the
-class lists: the runs and jobs of the CI run of a head). More, such as
+`pull_requests:write` and `metadata:read` (Actions read is for proof 3 of the
+class lists: the runs and jobs of the CI run of a head. Pull requests write is
+for the reviews on the repositories of `MERGE_CHECK_REVIEW_REPOSITORIES`). More, such as
 `actions:write`, fails the step `github-token` with the name
 `github-merge-check`. With no App ID the run logs `provider
 github-merge-check: not configured` and goes on.
