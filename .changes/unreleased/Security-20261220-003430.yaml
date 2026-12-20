@@ -1,0 +1,3 @@
+kind: Security
+body: The privacy check reads PRIVACY_TERMS from the environment privacy, which deploys from main and v* tags only, and a PR is checked by privacy-pr.yaml with the checker of main (app-repo-template v0.20.3).
+time: 2026-12-20T00:34:30.000000000Z
