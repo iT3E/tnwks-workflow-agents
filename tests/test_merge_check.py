@@ -1391,6 +1391,75 @@ class MainRecord(Base):
         self.assertEqual(files, {tiers.PATH: None, ".betterleaks.toml": fm.blob_sha(fm.BETTERLEAKS_CONFIG)})
 
 
+class Reviews(Base):
+    """The review of the reviewer App on the repositories of MERGE_CHECK_REVIEW_REPOSITORIES (v1.3, 4.5)."""
+
+    HARD = "@@ -1 +1 @@\n-a\n+b"
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(
+            os.environ, {"MERGE_CHECK_REVIEW_REPOSITORIES": fm.REPO, "MERGE_CHECK_REVIEWER_LOGIN": fm.REVIEWER}
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+    def states(self) -> list[str]:
+        return [r["state"] for r in self.gh.reviews]
+
+    def test_a_model_yes_gets_one_approval_of_the_head_with_the_reason(self):
+        head, _ = self.run_once()
+        self.assertEqual((head["gate"], head["review"]), ("success", "approved"))
+        [r] = self.gh.reviews
+        self.assertEqual((r["state"], r["commit_id"]), ("APPROVED", fm.HEAD))
+        self.assertIn(gate.MODEL_YES, r["body"])
+
+    def test_a_second_run_posts_no_second_review(self):
+        self.run_once()
+        head, _ = self.run_once()
+        self.assertEqual((head["result"], head["review"]), ("unchanged", "approved"))
+        self.assertEqual(self.states(), ["APPROVED"])
+
+    def test_a_hard_path_gets_a_comment_that_names_it_and_no_approval(self):
+        self.gh.files = [fm.file_entry("docs/AGENTS.md", self.HARD)]
+        head, _ = self.run_once()
+        self.assertEqual((head["gate"], head["review"]), ("action_required", "commented"))
+        [r] = self.gh.reviews
+        self.assertEqual(r["state"], "COMMENTED")
+        self.assertIn("docs/AGENTS.md", r["body"])
+
+    def test_a_head_that_leaves_the_model_yes_loses_the_approval(self):
+        earlier = {"id": 1, "number": fm.NUMBER, "user": {"login": fm.REVIEWER}, "commit_id": fm.HEAD}
+        self.gh.reviews.append(earlier | {"state": "APPROVED", "body": ""})
+        self.gh.files = [fm.file_entry("docs/AGENTS.md", self.HARD)]
+        self.run_once()
+        self.assertEqual(self.states(), ["DISMISSED", "COMMENTED"])
+
+    def test_a_review_of_another_account_is_not_its_own(self):
+        earlier = {"id": 1, "number": fm.NUMBER, "user": {"login": fm.AGENT_APP}, "commit_id": fm.HEAD}
+        self.gh.reviews.append(earlier | {"state": "APPROVED", "body": ""})
+        self.gh.files = [fm.file_entry("docs/AGENTS.md", self.HARD)]
+        self.run_once()
+        self.assertEqual(self.states(), ["APPROVED", "COMMENTED"])
+
+    def test_a_failed_post_keeps_the_gate_and_the_next_run_posts_the_review(self):
+        self.gh.fail_reviews = 1
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], "success")
+        self.assertIn("review_error", head)
+        self.assertEqual(self.gh.reviews, [])
+        head, _ = self.run_once()
+        self.assertEqual((head["result"], head["review"]), ("unchanged", "approved"))
+        self.assertEqual(self.states(), ["APPROVED"])
+
+
+class NoReviews(Base):
+    def test_with_no_review_repositories_it_reads_and_posts_no_review(self):
+        self.run_once()
+        self.assertEqual(self.gh.reviews, [])
+        self.assertFalse(any("/reviews" in r["path"] for r in self.gh.requests))
+
+
 class Units(unittest.TestCase):
     def test_base_changes_names_a_change_of_base_with_no_readable_time(self):
         good = {"event": "base_ref_changed", "created_at": "2026-12-07T08:00:00Z"}
@@ -1537,6 +1606,23 @@ class Config(unittest.TestCase):
             with self.subTest(name), mock.patch.dict(os.environ, good | {name: value}, clear=True):
                 with self.assertRaises(ConfigError):
                     merge_check.check_config()
+
+    def test_reviews_need_the_login_of_the_reviewer_and_a_checked_repository(self):
+        good = {
+            "MODEL_GATEWAY_URL": "http://127.0.0.1:1",
+            "MODEL_GATEWAY_KEY": "k",
+            "GITHUB_TOKEN": "t",
+            "MERGE_CHECK_REPOSITORIES": fm.REPO,
+            "MERGE_CHECK_AGENT_APPS": fm.AGENT_APP,
+            "MERGE_CHECK_OWNER_ID": "1",
+            "MERGE_CHECK_APP_ID": "2",
+        }
+        with mock.patch.dict(os.environ, good | {"MERGE_CHECK_REVIEW_REPOSITORIES": fm.REPO, "MERGE_CHECK_REVIEWER_LOGIN": fm.REVIEWER}, clear=True):
+            merge_check.check_config()
+        login = {"MERGE_CHECK_REVIEWER_LOGIN": fm.REVIEWER}
+        for extra in ({"MERGE_CHECK_REVIEW_REPOSITORIES": fm.REPO}, {"MERGE_CHECK_REVIEW_REPOSITORIES": "other/repo"} | login):
+            with self.subTest(extra), mock.patch.dict(os.environ, good | extra, clear=True), self.assertRaises(ConfigError):
+                merge_check.check_config()
 
 
 @unittest.skipUnless(HAS_STRANDS, "needs the model client of the image")

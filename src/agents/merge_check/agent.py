@@ -102,6 +102,11 @@ def check_config() -> None:
         raise ConfigError(f"{NAME}: the model of the merge check is {want}; MODEL_ID may not name another")
     model.effort()
     model.timeout()
+    review = csv("MERGE_CHECK_REVIEW_REPOSITORIES")
+    if review and not os.environ.get("MERGE_CHECK_REVIEWER_LOGIN", "").strip():
+        raise ConfigError(f"{NAME}: MERGE_CHECK_REVIEW_REPOSITORIES needs MERGE_CHECK_REVIEWER_LOGIN")
+    if not review <= csv("MERGE_CHECK_REPOSITORIES"):
+        raise ConfigError(f"{NAME}: MERGE_CHECK_REVIEW_REPOSITORIES names a repository it does not check")
 
 
 def terms_of(raw) -> list[str]:
@@ -236,6 +241,9 @@ class Run:
         self.prompt_sha = prompt_sha(name)
         self.prompt_key = self.prompt_sha[:16]
         self._main: dict = {}
+        # Design 0011 v1.3 (4.5): on these repositories the reviewer App also reviews each agent head.
+        self.reviews_on = gh.repo.lower() in csv("MERGE_CHECK_REVIEW_REPOSITORIES")
+        self.reviewer = os.environ.get("MERGE_CHECK_REVIEWER_LOGIN", "").strip().lower()
 
     # ---- the default branch, read once for each repository and run
     def main_branch(self, pr: dict) -> str:
@@ -328,7 +336,10 @@ class Run:
         last = newest(mine, GATE)
         last_id = (last or {}).get("external_id") or ""
         if last and (last_id == f"fp:{fp}" or last_id.startswith(f"fp:{fp}:flags:")):
-            return out | {"result": "unchanged", "gate": last.get("conclusion")}
+            out |= {"result": "unchanged", "gate": last.get("conclusion")}
+            # The review of a run whose post failed is posted now (review() posts each state once).
+            reason = (last.get("output") or {}).get("title") or ""
+            return out | self.review(pr, last.get("conclusion") or "", reason, newest(mine, CHECK))
         last_check = newest(mine, CHECK)
         kept = newest([r for r in mine if KEPT.fullmatch(r.get("external_id") or "")], GATE)
         carry = ""
@@ -382,7 +393,52 @@ class Run:
                 result.record = posted.get("html_url") or f"check run {posted.get('id')}"
         gate_id = ("fp:retry" if result.retry else f"fp:{fp}") + carry
         self.gh.post_check_run(self.gate_body(pr, result, gate_id))
-        return out | {"result": result.conclusion, "gate": result.conclusion, "reason": result.reason}
+        out |= {"result": result.conclusion, "gate": result.conclusion, "reason": result.reason}
+        if result.retry:
+            return out
+        return out | self.review(pr, result.conclusion, result.reason, check or newest(mine, CHECK))
+
+    def review(self, pr: dict, conclusion: str, reason: str, check: dict | None) -> dict:
+        """The review of the reviewer App on the head (design 0011 v1.3, 4.5), once for each state.
+
+        An approval on a model yes (rule 9), with the reasons of the model. A comment that says why the
+        owner must look on a result that sends the head to him. No review on a success of the owner
+        command: the owner decided. A head that leaves the model yes loses the approval of the App. A
+        failure is logged and the next run tries again; it never changes the gate.
+        """
+        if not self.reviews_on or not conclusion:
+            return {}
+        approve = conclusion == SUCCESS and reason == gate.MODEL_YES
+        if conclusion == SUCCESS and not approve:
+            return {}
+        number, sha = pr["number"], pr["head"]["sha"]
+        try:
+            mine = [
+                r
+                for r in self.gh.reviews(number)
+                if ((r.get("user") or {}).get("login") or "").lower() == self.reviewer
+            ]
+            here = [r for r in mine if r.get("commit_id") == sha and r.get("state") in ("APPROVED", "COMMENTED")]
+            state = here[-1]["state"] if here else ""
+            if state == ("APPROVED" if approve else "COMMENTED"):
+                return {"review": state.lower()}
+            if not approve:
+                for r in mine:
+                    if r.get("state") == "APPROVED":
+                        self.gh.dismiss_review(number, r["id"], f"The merge check no longer passes this head: {reason}")
+            detail = ((check or {}).get("output") or {}).get("summary") or ""
+            if approve:
+                lines = [f"The merge check passes this head ({sha[:12]}): no path is in the hard tier, and {reason}."]
+                lines.append("A push dismisses this approval, and the next run reviews the new head.")
+            else:
+                lines = [f"The merge check does not pass this head ({sha[:12]}), so the owner reviews it: {reason}."]
+            if detail and detail not in reason:
+                lines.insert(1, detail)
+            self.gh.post_review(number, sha, "APPROVE" if approve else "COMMENT", "\n\n".join(lines)[:60000])
+            return {"review": "approved" if approve else "commented"}
+        except GitHubError as e:
+            log.warning("%s#%s %s: the review: %s", self.gh.repo, number, sha[:7], e)
+            return {"review_error": str(e)}
 
     def check_body(self, sha: str, conclusion: str, summary: str, code: str, title: str = "", text: str = "") -> dict:
         output = {"title": (title or summary)[:200], "summary": summary[:60000]}

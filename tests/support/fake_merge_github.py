@@ -20,6 +20,7 @@ BASE = "b2" * 20
 OWNER_ID = 4242
 APP_ID = 9191
 AGENT_APP = "example-agent[bot]"
+REVIEWER = "example-reviewer[bot]"
 BODY_MARKER = "MARKER-MERGE-BODY-7731"
 COMMENT_MARKER = "MARKER-MERGE-COMMENT-7732"
 PATH = "kubernetes/apps/example/app/helmrelease.yaml"
@@ -187,6 +188,9 @@ class FakeMergeGitHub:
         self.posted: list[dict] = []
         # The number of the next posts of a Merge check run that answer 422.
         self.fail_check_posts = 0
+        # The reviews of the pull requests, oldest first, and the number of the next posts that answer 422.
+        self.reviews: list[dict] = []
+        self.fail_reviews = 0
         self.server = Server(self.app)
 
     def __enter__(self):
@@ -288,6 +292,27 @@ class FakeMergeGitHub:
             }
             self.posted.append(run)
             return 201, run, None
+        m = re.fullmatch(r"/pulls/([0-9]+)/reviews(?:/([0-9]+)/dismissals)?", rest)
+        if m and method in ("GET", "POST", "PUT"):
+            number, review_id = int(m.group(1)), m.group(2)
+            if method == "GET" and not review_id:
+                return 200, ([r for r in self.reviews if r["number"] == number] if first else []), None
+            if method == "POST" and not review_id:
+                if self.fail_reviews:
+                    self.fail_reviews -= 1
+                    return 422, {"message": "Unprocessable Entity"}, None
+                body = json.loads(raw)
+                state = {"APPROVE": "APPROVED", "COMMENT": "COMMENTED"}[body["event"]]
+                review = {"id": len(self.reviews) + 1, "number": number, "user": {"login": REVIEWER}}
+                review |= {"commit_id": body["commit_id"], "state": state, "body": body["body"]}
+                self.reviews.append(review)
+                return 200, review, None
+            if method == "PUT" and review_id:
+                for r in self.reviews:
+                    if r["id"] == int(review_id) and r["number"] == number:
+                        r["state"] = "DISMISSED"
+                        return 200, r, None
+            return 404, {"message": "Not Found"}, None
         if method != "GET":
             return 404, {"message": "Not Found"}, None
         if rest in self.broken:

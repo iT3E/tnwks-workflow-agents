@@ -171,6 +171,8 @@ The `merge-check` agent adds:
 | `MERGE_CHECK_AGENT_APPS` | The logins of the agent Apps (`name[bot]`) whose pull requests it checks, comma separated |
 | `MERGE_CHECK_OWNER_ID` | The numeric id of the user account of the owner: only its comment is an owner command |
 | `MERGE_CHECK_APP_ID` | The App ID of the reviewer App, to find its own check runs on a head |
+| `MERGE_CHECK_REVIEW_REPOSITORIES` | Optional: the repositories, of `MERGE_CHECK_REPOSITORIES`, where the reviewer App also reviews each agent head (design 0011 v1.3): an approval on a model yes, a comment on each result that goes to the owner. Needs pull requests: write |
+| `MERGE_CHECK_REVIEWER_LOGIN` | The login of the reviewer App (`name[bot]`), to find its own reviews. Needed with `MERGE_CHECK_REVIEW_REPOSITORIES` |
 | `privacy_terms` (request body) | The privacy terms, in the form that `bin/privacy-check` reads. Not a variable of the sandbox: the run job sends them in the body of `POST /invocations`, beside `input`, from its own `PRIVACY_TERMS`. A request with no terms, or terms that do not read, fails the run |
 | `BETTERLEAKS` | Optional: the scanner, default `/usr/local/bin/betterleaks` (in the image) |
 
