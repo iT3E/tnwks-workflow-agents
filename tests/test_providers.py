@@ -414,7 +414,7 @@ class Providers(unittest.TestCase):
         )
 
     def test_a_bad_list_of_held_permissions_fails_github_token(self):
-        code, out, err = self.run_providers(GITHUB_APP_HELD_PERMISSIONS="contents:everything")
+        code, _out, err = self.run_providers(GITHUB_APP_HELD_PERMISSIONS="contents:everything")
         self.assertNotEqual(code, 0)
         self.assertIn("GITHUB_APP_HELD_PERMISSIONS", err)
 
