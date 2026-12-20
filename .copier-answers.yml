@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
-_commit: v0.20.1
+_commit: v0.20.3
 _src_path: https://github.com/iT3E/app-repo-template.git
 extra_test_command: ''
 has_image: true
@@ -8,5 +8,5 @@ image_push_main: false
 image_test_command: bin/image-test "$IMAGE_REF"
 image_test_postgres: false
 language: python
-privacy_environment: false
+privacy_environment: true
 python_version: '3.13'
