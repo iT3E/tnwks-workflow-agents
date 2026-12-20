@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.6.2 - 2026-12-20
+
+### Security
+
+* The privacy check reads PRIVACY_TERMS from the environment privacy, which deploys from main and v* tags only, and a PR is checked by privacy-pr.yaml with the checker of main (app-repo-template v0.20.3).
+
 ## v0.6.1 - 2026-12-19
 
 ### Fixed
