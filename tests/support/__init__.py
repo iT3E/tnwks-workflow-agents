@@ -75,6 +75,9 @@ class JsonHandler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         self._handle("PATCH")
 
+    def do_PUT(self):
+        self._handle("PUT")
+
 
 class Server:
     """An HTTP server in a thread, on a free port of 127.0.0.1."""

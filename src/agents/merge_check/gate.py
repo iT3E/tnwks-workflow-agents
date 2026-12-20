@@ -34,6 +34,8 @@ ANSWER_KEYS = frozenset({"pr", *FLAGS, "merge", "reason"})
 BASE_CHANGES = ("base_ref_changed", "automatic_base_change_succeeded")
 
 SUCCESS, FAILURE, ACTION = "success", "failure", "action_required"
+# The reason of a success of rule 9: the one result on which the reviewer App approves (design 0011, 4.5).
+MODEL_YES = "the model check set no flag"
 
 
 @dataclass
@@ -177,4 +179,4 @@ def from_flags(flags: dict[str, bool], record: str) -> Gate:
     raised = [name for name in FLAGS if flags[name]]
     if raised:
         return Gate(ACTION, f"the model check set {', '.join(raised)}: the owner decides")
-    return Gate(SUCCESS, "the model check set no flag", record=record)
+    return Gate(SUCCESS, MODEL_YES, record=record)

@@ -45,6 +45,10 @@ endpoints:
       - allow: { method: GET, path: "/repos/example-org/example-gitops/activity" }
       - allow: { method: GET, path: "/repos/example-org/example-gitops/tarball/*" }
       - allow: { method: POST, path: "/repos/example-org/example-gitops/check-runs" }
+      # The reviews of design 0011 v1.3, only with MERGE_CHECK_REVIEW_REPOSITORIES (pull requests: write).
+      - allow: { method: GET, path: "/repos/example-org/example-gitops/pulls/*/reviews" }
+      - allow: { method: POST, path: "/repos/example-org/example-gitops/pulls/*/reviews" }
+      - allow: { method: PUT, path: "/repos/example-org/example-gitops/pulls/*/reviews/*/dismissals" }
 binaries:
   - /usr/local/bin/python3.13
   - /usr/local/bin/python3

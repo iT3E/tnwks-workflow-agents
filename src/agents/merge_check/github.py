@@ -25,6 +25,9 @@ provider github-merge-check allows:
     GET  /repos/{owner}/{repo}/activity?ref=refs/heads/{branch}
     GET  /repos/{owner}/{repo}/tarball/{sha}   (a redirect to codeload.github.com)
     POST /repos/{owner}/{repo}/check-runs
+    GET  /repos/{owner}/{repo}/pulls/{number}/reviews
+    POST /repos/{owner}/{repo}/pulls/{number}/reviews
+    PUT  /repos/{owner}/{repo}/pulls/{number}/reviews/{id}/dismissals
 """
 
 import re
@@ -225,4 +228,28 @@ class Repo:
             raise GitHubError(f"POST check-runs: {type(e).__name__}") from None
         if r.status_code >= 400:
             raise GitHubError(f"POST check-runs answered {r.status_code}")
+        return r.json()
+
+    def reviews(self, number: int) -> list[dict]:
+        """The reviews of a pull request, oldest first."""
+        return self._pages(f"/pulls/{int(number)}/reviews")
+
+    def post_review(self, number: int, sha: str, event: str, body: str) -> dict:
+        """A review of the head: event APPROVE or COMMENT, never REQUEST_CHANGES."""
+        if event not in ("APPROVE", "COMMENT"):
+            raise ValueError(f"not a review event of the merge check: {event!r}")
+        return self._write("POST", f"/pulls/{int(number)}/reviews", {"commit_id": sha, "event": event, "body": body})
+
+    def dismiss_review(self, number: int, review_id: int, message: str) -> dict:
+        path = f"/pulls/{int(number)}/reviews/{int(review_id)}/dismissals"
+        return self._write("PUT", path, {"message": message, "event": "DISMISS"})
+
+    def _write(self, method: str, path: str, body: dict) -> dict:
+        what = f"{method} reviews"
+        try:
+            r = self._http.request(method, f"/repos/{self.repo}{path}", json=body)
+        except httpx.HTTPError as e:
+            raise GitHubError(f"{what}: {type(e).__name__}") from None
+        if r.status_code >= 400:
+            raise GitHubError(f"{what} answered {r.status_code}")
         return r.json()
