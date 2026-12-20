@@ -1,0 +1,3 @@
+kind: Added
+body: The providers job takes GITHUB_APP_HELD_PERMISSIONS, the permissions that a GitHub App holds on purpose but no token of it asks for. They are no drift, and no token gets them. Design 0011 v1.3 needs it for the reviewer App, which holds contents write so that GitHub counts its approval.
+time: 2026-12-20T07:55:00.000000Z

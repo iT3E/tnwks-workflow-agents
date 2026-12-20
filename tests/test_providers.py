@@ -394,6 +394,30 @@ class Providers(unittest.TestCase):
             self.github.minted[-2]["permissions"], {"contents": "read", "pull_requests": "write", "checks": "read"}
         )
 
+    def test_a_permission_the_app_holds_for_its_reviews_is_no_drift(self):
+        # Design 0011 v1.3: the reviewer App holds contents write, so that GitHub counts its approval.
+        for granted in (self.github.app_permissions, self.github.installation_permissions):
+            granted.update(contents="write")
+        code, _out, err = self.run_providers(**self.merge_check_env())
+        self.assertEqual(code, 0, err)
+        detail = "detail=extra:app:contents,extra:installation:contents"
+        self.assertIn(f"app-drift result=drift {detail} shared=github-merge-check", err.splitlines())
+        code, _out, err = self.run_providers(**self.merge_check_env(GITHUB_APP_HELD_PERMISSIONS="contents:write"))
+        self.assertEqual(code, 0, err)
+        lines = err.splitlines()
+        self.assertIn("app-drift result=ok detail=none shared=github-merge-check", lines)
+        self.assertIn("app-drift result=ok detail=none provider=github-merge-check shared=github-reviewer", lines)
+        # No token gets the held permission.
+        self.assertEqual(self.github.minted[-1]["permissions"], MERGE_CHECK_PERMISSIONS)
+        self.assertEqual(
+            self.github.minted[-2]["permissions"], {"contents": "read", "pull_requests": "write", "checks": "read"}
+        )
+
+    def test_a_bad_list_of_held_permissions_fails_github_token(self):
+        code, _out, err = self.run_providers(GITHUB_APP_HELD_PERMISSIONS="contents:everything")
+        self.assertNotEqual(code, 0)
+        self.assertIn("GITHUB_APP_HELD_PERMISSIONS", err)
+
     def test_the_union_holds_only_the_lists_of_the_same_app(self):
         env = {
             "GITHUB_APP_ID": "1",
