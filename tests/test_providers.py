@@ -412,10 +412,21 @@ class Providers(unittest.TestCase):
                 theirs = same | {"MERGE_CHECK_GITHUB_APP_PERMISSIONS": bad}
                 self.assertEqual(github_app.shared_list(theirs, github_app.REVIEWER, "1", own), (own, []))
 
+    def test_the_app_of_the_merge_check_may_write_reviews(self):
+        # Design 0011 v1.3: the reviewer App approves an agent head, or comments on it, with its reasons.
+        wanted = "checks:write,actions:read,contents:read,pull_requests:write"
+        code, out, err = self.run_providers(**self.merge_check_env(MERGE_CHECK_GITHUB_APP_PERMISSIONS=wanted))
+        self.assertEqual(code, 0, err)
+        self.assertIn("provider github-merge-check: created", out.splitlines())
+        self.assertEqual(
+            self.github.minted[-1]["permissions"],
+            {"checks": "write", "actions": "read", "contents": "read", "pull_requests": "write"},
+        )
+
     def test_the_merge_check_app_may_not_ask_for_more_than_its_list(self):
         too_much = (
             "checks:write,contents:write",
-            "checks:write,pull_requests:write",
+            "checks:write,administration:write",
             "issues:write",
             "actions:write",
             "checks:write,actions:write",
