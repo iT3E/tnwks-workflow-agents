@@ -1764,5 +1764,96 @@ class StateMove(unittest.TestCase):
                 self.assertEqual(self.check(DOMAINS, head), want, proofs.state_move(DOMAINS, head).reason)
 
 
+class OwnerFile(Base):
+    """Design 0011 v1.3 (4.5, item 1): CODEOWNERS and the tier file must name the same paths."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(
+            os.environ, {"MERGE_CHECK_REVIEW_REPOSITORIES": fm.REPO, "MERGE_CHECK_REVIEWER_LOGIN": fm.REVIEWER}
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+    def owners(self, text):
+        if text is None:
+            del self.gh.main[".github/CODEOWNERS"]
+        else:
+            self.gh.main[".github/CODEOWNERS"] = text
+
+    def to_the_owner(self, *named):
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], gate.ACTION, head)
+        self.assertEqual(head.get("review"), "commented", head)
+        self.assertEqual(ask.texts, [], "no model call on a mismatch")
+        [r] = self.gh.reviews
+        self.assertEqual(r["state"], "COMMENTED")
+        for n in named:
+            self.assertIn(n, r["body"])
+            self.assertIn(n, head["reason"])
+        return head
+
+    def test_files_that_match_let_a_model_yes_get_the_approval(self):
+        head, _ = self.run_once()
+        self.assertEqual((head["gate"], head["review"]), ("success", "approved"))
+
+    def test_a_hard_path_with_no_owner_rule_goes_to_the_owner(self):
+        self.owners(fm.CODEOWNERS.replace("/kubernetes/apps/flux-system/admission/ @owner\n", ""))
+        self.to_the_owner("/kubernetes/apps/flux-system/admission/", "no rule in CODEOWNERS")
+
+    def test_an_owner_rule_that_is_not_in_the_tier_file_goes_to_the_owner(self):
+        self.owners(fm.CODEOWNERS + "/docs/ @owner\n")
+        self.to_the_owner("/docs/", "not in the tier file")
+
+    def test_a_rule_with_no_owner_goes_to_the_owner(self):
+        self.owners(fm.CODEOWNERS.replace("**/AGENTS.md @owner", "**/AGENTS.md"))
+        self.to_the_owner("**/AGENTS.md", "with no owner")
+
+    def test_a_rule_whose_owner_is_only_a_comment_has_no_owner(self):
+        self.owners(fm.CODEOWNERS.replace("**/AGENTS.md @owner", "**/AGENTS.md # @owner"))
+        self.to_the_owner("**/AGENTS.md", "with no owner")
+
+    def test_a_missing_codeowners_file_goes_to_the_owner(self):
+        self.owners(None)
+        self.to_the_owner("no .github/CODEOWNERS")
+
+    def test_a_missing_tier_file_goes_to_the_owner_with_no_approval(self):
+        del self.gh.main[".github/merge-tiers.toml"]
+        head, ask = self.run_once()
+        self.assertEqual(head["gate"], gate.ACTION, head)
+        self.assertEqual(ask.texts, [])
+        self.assertNotIn("APPROVED", [r["state"] for r in self.gh.reviews])
+
+    def test_the_record_holds_the_blob_of_codeowners(self):
+        self.run_once()
+        record = json.loads(self.gh.gates()[-1]["output"]["text"])
+        self.assertEqual(record["files"][".github/CODEOWNERS"], fm.blob_sha(fm.CODEOWNERS))
+
+    def test_a_change_of_codeowners_decides_the_head_again(self):
+        self.run_once()
+        self.owners(fm.CODEOWNERS.replace("/kubernetes/apps/flux-system/admission/ @owner\n", ""))
+        head, _ = self.run_once()
+        self.assertEqual(head["gate"], gate.ACTION, head)
+
+    def test_with_no_review_repositories_codeowners_is_not_read(self):
+        self.owners(None)
+        with mock.patch.dict(os.environ, {"MERGE_CHECK_REVIEW_REPOSITORIES": ""}):
+            head, _ = self.run_once()
+        self.assertEqual(head["gate"], "success")
+        self.assertFalse(any("CODEOWNERS" in r["path"] for r in self.gh.requests))
+
+
+class OwnerPatterns(unittest.TestCase):
+    def test_a_pattern_is_from_the_root_unless_it_starts_with_two_stars(self):
+        self.assertEqual(tiers.owner_pattern("Dockerfile"), "/Dockerfile")
+        self.assertEqual(tiers.owner_pattern(".github/"), "/.github/")
+        self.assertEqual(tiers.owner_pattern("**/AGENTS.md"), "**/AGENTS.md")
+
+    def test_a_block_file_may_have_a_rule(self):
+        found = tiers.Tiers(paths=["a/"], blocks=[tiers.Block("b.yaml", "# B", "# E")])
+        self.assertIsNone(tiers.owners_problem(found, "/a/ @o\n/b.yaml @o\n"))
+        self.assertIsNone(tiers.owners_problem(found, "# c\n\n/a/ @o @p\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

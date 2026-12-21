@@ -65,7 +65,16 @@ AGENT_CONFIG = json.dumps(
 )
 WORKFLOW = ".github/workflows/build.yaml"
 RUN_ID = 7001
+# The CODEOWNERS file that matches TIERS: each hard path, from the root unless it starts with **/.
+CODEOWNERS = """\
+# The owner-only paths.
+/.github/ @owner
+**/AGENTS.md @owner
+/kubernetes/apps/ai/agents/*/agent/config/ @owner
+/kubernetes/apps/flux-system/admission/ @owner
+"""
 MAIN_FILES = {
+    ".github/CODEOWNERS": CODEOWNERS,
     WORKFLOW: "name: build\n",
     ".github/merge-tiers.toml": TIERS,
     ".betterleaks.toml": BETTERLEAKS_CONFIG,
