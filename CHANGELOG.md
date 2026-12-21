@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.11.1 - 2026-12-21
+
+### Fixed
+
+* Dependency updates: chore(container): update image python to 608ead8 (#74)
+
 ## v0.11.0 - 2026-12-21
 
 ### Added
