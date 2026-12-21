@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.11.0 - 2026-12-21
+
+### Added
+
+* providers: the drift check of the reviewer App reads the repositories of its installation, with a token of metadata read only, and logs each repository that no provider list names as drift (extra:repository:<name>). The App holds contents write (design 0011 v1.3), so WorkflowAppDrift now fires when it is installed where nothing needs it.
+
 ## v0.10.0 - 2026-12-21
 
 ### Added
