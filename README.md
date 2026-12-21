@@ -282,7 +282,7 @@ each one whose file changed (the sha256 of the file is the annotation
 or creates `github-reviewer` with it. Before the token, it compares the
 permissions of the App and of its installation with the list: more than the
 list logs `app-drift result=drift detail=<names>` and the token is still
-scoped to the list; less than the list fails the run. From 0.10.0, on an
+scoped to the list; less than the list fails the run. From 0.11.0, on an
 installation of selected repositories, it also reads the repositories of the
 installation, with a token of metadata read only that it then drops: each
 repository that neither the list of `github-reviewer` nor the list of
