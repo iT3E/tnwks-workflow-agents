@@ -171,7 +171,7 @@ The `merge-check` agent adds:
 | `MERGE_CHECK_AGENT_APPS` | The logins of the agent Apps (`name[bot]`) whose pull requests it checks, comma separated |
 | `MERGE_CHECK_OWNER_ID` | The numeric id of the user account of the owner: only its comment is an owner command |
 | `MERGE_CHECK_APP_ID` | The App ID of the reviewer App, to find its own check runs on a head |
-| `MERGE_CHECK_REVIEW_REPOSITORIES` | Optional: the repositories, of `MERGE_CHECK_REPOSITORIES`, where the reviewer App also reviews each agent head (design 0011 v1.3): an approval on a model yes, a comment on each result that goes to the owner. Needs pull requests: write |
+| `MERGE_CHECK_REVIEW_REPOSITORIES` | Optional: the repositories, of `MERGE_CHECK_REPOSITORIES`, where the reviewer App also reviews each agent head (design 0011 v1.3): an approval on a model yes, a comment on each result that goes to the owner. Needs pull requests: write. From 0.10.0 it also reads `.github/CODEOWNERS` of the default branch there: when CODEOWNERS and the tier file do not name the same owner-only paths (in both directions, each rule with an owner), or CODEOWNERS is missing, each head goes to the owner with a comment, never an approval, and CODEOWNERS joins the inputs of the gate |
 | `MERGE_CHECK_REVIEWER_LOGIN` | The login of the reviewer App (`name[bot]`), to find its own reviews. Needed with `MERGE_CHECK_REVIEW_REPOSITORIES` |
 | `privacy_terms` (request body) | The privacy terms, in the form that `bin/privacy-check` reads. Not a variable of the sandbox: the run job sends them in the body of `POST /invocations`, beside `input`, from its own `PRIVACY_TERMS`. A request with no terms, or terms that do not read, fails the run |
 | `BETTERLEAKS` | Optional: the scanner, default `/usr/local/bin/betterleaks` (in the image) |
@@ -282,7 +282,14 @@ each one whose file changed (the sha256 of the file is the annotation
 or creates `github-reviewer` with it. Before the token, it compares the
 permissions of the App and of its installation with the list: more than the
 list logs `app-drift result=drift detail=<names>` and the token is still
-scoped to the list; less than the list fails the run. Each credential is an
+scoped to the list; less than the list fails the run. From 0.11.0, on an
+installation of selected repositories, it also reads the repositories of the
+installation, with a token of metadata read only that it then drops: each
+repository that neither the list of `github-reviewer` nor the list of
+`github-merge-check` names is drift, `extra:repository:<owner/name>` (at most
+20, then a count), and `extra:repository:unread` when the list does not read.
+The reviewer App holds contents write (design 0011 v1.3), so it must sit only
+where a list needs it. Each credential is an
 env var of the CLI (`--credential NAME`), never a command argument, and no
 key or token goes to the log.
 
