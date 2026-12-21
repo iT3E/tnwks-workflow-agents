@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.12.0 - 2026-12-21
+
+### Changed
+
+* README: the CODEOWNERS check of the merge check and the drift check of the repositories of the installation of the reviewer App, from 0.10.0 and 0.11.0.
+
 ## v0.11.1 - 2026-12-21
 
 ### Fixed
