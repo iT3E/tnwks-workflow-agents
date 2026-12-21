@@ -11,4 +11,4 @@ FROM kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc
 
 # The controller of Agent Sandbox. The test applies the release manifest of
 # this version, with the image pinned to this digest.
-FROM registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.14@sha256:31d7b52e203f7ee833e7d0050e2ba3a97be88c980387f7128c831798eb0a38d3 AS agent-sandbox-controller
+FROM registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.15@sha256:31481ec7aaa0f41dfa051be08dd1229c33b2e81eb2c5cc6229ede91bd1f3a6f0 AS agent-sandbox-controller
