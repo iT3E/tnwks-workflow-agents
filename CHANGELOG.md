@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.12.1 - 2026-12-21
+
+### Fixed
+
+* Dependency updates: fix(python): update python-multipart to 0.0.37 (#76)
+
 ## v0.12.0 - 2026-12-21
 
 ### Changed
