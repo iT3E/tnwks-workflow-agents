@@ -397,7 +397,7 @@ class Providers(unittest.TestCase):
     def test_a_repository_of_the_installation_that_no_list_names_is_drift(self):
         # Design 0011 v1.3: the App holds contents write, so it must sit only where a list needs it.
         self.github.installed = [fake_github.REPO, "example-org/private-notes"]
-        code, out, err = self.run_providers()
+        code, _, err = self.run_providers()
         self.assertEqual(code, 0, err)
         self.assertIn("app-drift result=drift detail=extra:repository:example-org/private-notes", err.splitlines())
         self.assertEqual(self.github.minted[-1]["repositories"], [fake_github.REPO.split("/", 1)[1]])
@@ -430,7 +430,7 @@ class Providers(unittest.TestCase):
 
     def test_an_installation_list_that_can_not_be_read_is_drift_and_the_token_still_comes(self):
         self.github.raw["/installation/repositories"] = b"<html>no</html>"
-        code, out, err = self.run_providers()
+        code, _, err = self.run_providers()
         self.assertEqual(code, 0, err)
         self.assertIn("app-drift result=drift detail=extra:repository:unread", err.splitlines())
         self.assertTrue(self.github.minted)
