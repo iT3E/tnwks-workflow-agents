@@ -177,7 +177,12 @@ def compare(where: str, granted: dict, wanted: dict[str, str]) -> tuple[list[str
 
 
 def drift_check(
-    app: dict, installation: dict, wanted: dict[str, str], label: str = "", allowed: dict | None = None
+    app: dict,
+    installation: dict,
+    wanted: dict[str, str],
+    label: str = "",
+    allowed: dict | None = None,
+    repos_extra: list[str] | None = None,
 ) -> list[str]:
     """Log the one drift line; return the names under the list (empty when the mint may go on). More
     than allowed (default the list; for a shared App the union of the lists, shared_list) is drift."""
@@ -187,6 +192,12 @@ def drift_check(
         missing += compare(where, granted, wanted)[1]
     if installation.get("repository_selection") != "selected":
         extra.append("installation:repository_selection")
+    # Design 0011 v1.3: the reviewer App holds contents write, so a repository of the installation that
+    # no list names is drift (an "unread" when the list could not be read).
+    shown = (repos_extra or [])[:MAX_REPOS_SHOWN]
+    extra += [f"repository:{r}" for r in shown]
+    if len(repos_extra or []) > len(shown):
+        extra.append(f"repository:+{len(repos_extra) - len(shown)}")
     detail = ",".join([f"extra:{n}" for n in extra] + [f"missing:{n}" for n in missing]) or "none"
     result = "drift" if extra or missing else "ok"
     print(f"app-drift result={result} detail={detail}{label}", file=sys.stderr, flush=True)
@@ -237,6 +248,43 @@ def shared_list(environ: dict[str, str], app: App, app_id: str, wanted: dict[str
     return union, shared
 
 
+MAX_REPOS_SHOWN = 20
+
+
+def shared_repositories(environ: dict[str, str], app: App, app_id: str, repository: str) -> set[str]:
+    """The repositories that the installation of this App may hold, lower case: the list of this
+    provider and the list of each provider whose App ID is this one. More is drift (drift_check)."""
+    union = {r.strip().lower() for r in repository.split(",") if r.strip()}
+    for other in APPS:
+        if other is app or environ.get(f"{other.prefix}GITHUB_APP_ID", "").strip() != app_id:
+            continue
+        union |= {
+            r.strip().lower() for r in environ.get(f"{other.prefix}GITHUB_REPOSITORY", "").split(",") if r.strip()
+        }
+    return union
+
+
+def installed_repositories(api: str, jwt: str, installation_id: int) -> list[str]:
+    """The full names of the repositories of the installation, lower case. It reads them with a token
+    of metadata read only, for the whole installation, which is used for this list and then dropped."""
+    answer = call(
+        api, "POST", f"/app/installations/{installation_id}/access_tokens", jwt, {"permissions": {"metadata": "read"}}
+    )
+    token = answer.get("token")
+    if not isinstance(token, str) or not token:
+        raise TokenError("the answer has no token for the list of repositories")
+    names: list[str] = []
+    for page in range(1, 11):
+        got = call(api, "GET", f"/installation/repositories?per_page=100&page={page}", token)
+        repos = got.get("repositories")
+        if not isinstance(repos, list):
+            raise TokenError("GET /installation/repositories: the answer has no list of repositories")
+        names += [str(r.get("full_name", "")).lower() for r in repos if isinstance(r, dict)]
+        if len(repos) < 100:
+            break
+    return sorted(set(names))
+
+
 def installation_token(
     api: str,
     app_id: str,
@@ -246,6 +294,7 @@ def installation_token(
     now: int,
     label: str = "",
     allowed: dict | None = None,
+    allowed_repos: set[str] | None = None,
 ) -> dict:
     """A token for the repositories of `repository` (owner/name, or several of one owner, comma separated)."""
     repositories = [r.strip() for r in repository.split(",") if r.strip()]
@@ -256,7 +305,14 @@ def installation_token(
     installation_id = installation.get("id")
     if not isinstance(installation_id, int):
         raise TokenError(f"no installation of the App on {repositories[0]}")
-    missing = drift_check(app, installation, wanted, label, allowed)
+    repos_extra = None
+    if installation.get("repository_selection") == "selected":
+        mine = {r.lower() for r in repositories} | (allowed_repos or set())
+        try:
+            repos_extra = [r for r in installed_repositories(api, jwt, installation_id) if r not in mine]
+        except TokenError:
+            repos_extra = ["unread"]
+    missing = drift_check(app, installation, wanted, label, allowed, repos_extra)
     if missing:
         raise TokenError(
             f"the App has less than git asks ({', '.join(missing)}): no token. "
@@ -312,7 +368,15 @@ def mint(environ: dict[str, str], now: int | None = None, app: App | None = None
     name = f" ({app.provider})" if p else ""
     try:
         out = installation_token(
-            api, app_id, key_file, repository, wanted, int(time.time() if now is None else now), label, allowed
+            api,
+            app_id,
+            key_file,
+            repository,
+            wanted,
+            int(time.time() if now is None else now),
+            label,
+            allowed,
+            shared_repositories(environ, app, app_id, repository),
         )
     except (OSError, subprocess.SubprocessError) as e:
         raise TokenError(str(e)) from e

@@ -19,12 +19,12 @@ from . import fake_github
 
 APP_ID = "12345"
 INSTALLATION_ID = 77
-PREFIXES = ("/app", f"/repos/{fake_github.REPO}/installation")
+PREFIXES = ("/app", f"/repos/{fake_github.REPO}/installation", "/installation/repositories")
 
 
 def is_app_path(path: str) -> bool:
     p = path.split("?", 1)[0]
-    return p == "/app" or p.startswith("/app/") or p == PREFIXES[1]
+    return p == "/app" or p.startswith("/app/") or p in PREFIXES[1:]
 
 
 def unb64(part: str) -> bytes:
@@ -37,6 +37,10 @@ class FakeGitHubApp:
         self.app_permissions = dict(wanted) | {"metadata": "read"}
         self.installation_permissions = dict(wanted) | {"metadata": "read"}
         self.repository_selection = "selected"
+        # The repositories of the installation (GET /installation/repositories).
+        self.installed: list[str] = [fake_github.REPO]
+        # Each token asked for the whole installation, with no list of repositories.
+        self.listed: list[dict] = []
         self.token_permissions: dict | None = None  # None: what the call asks, and metadata
         self.public_key = public_key
         self.minted: list[dict] = []
@@ -70,6 +74,17 @@ class FakeGitHubApp:
         return done.returncode == 0
 
     def app(self, handler, method, path, raw):
+        p = path.split("?", 1)[0]
+        if p == "/installation/repositories":
+            if (handler.headers.get("authorization") or "") != f"Bearer {fake_github.TOKEN}":
+                return 401, {"message": "Bad credentials"}, None
+            if p in self.raw:
+                return 200, self.raw[p], {"content-type": "text/html"}
+            return (
+                200,
+                {"total_count": len(self.installed), "repositories": [{"full_name": r} for r in self.installed]},
+                None,
+            )
         if not self.jwt_ok(handler.headers.get("authorization") or ""):
             return 401, {"message": "A JSON web token could not be decoded"}, None
         p = path.split("?", 1)[0]
@@ -89,6 +104,9 @@ class FakeGitHubApp:
             )
         if method == "POST" and p == f"/app/installations/{INSTALLATION_ID}/access_tokens":
             body = json.loads(raw or b"{}")
+            if "repositories" not in body:
+                self.listed.append(body)
+                return 201, {"token": fake_github.TOKEN, "expires_at": "2099-01-01T00:00:00Z"}, None
             self.minted.append(body)
             granted = self.token_permissions
             if granted is None:
@@ -99,7 +117,10 @@ class FakeGitHubApp:
                     "token": fake_github.TOKEN,
                     "expires_at": "2099-01-01T00:00:00Z",
                     "permissions": granted,
-                    "repositories": [{"full_name": fake_github.REPO}],
+                    "repositories": [
+                        {"full_name": f"{fake_github.REPO.split('/', 1)[0]}/{n}"}
+                        for n in body.get("repositories") or [fake_github.REPO.split("/", 1)[1]]
+                    ],
                 },
                 None,
             )

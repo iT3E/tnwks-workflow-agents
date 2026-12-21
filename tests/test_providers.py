@@ -394,6 +394,52 @@ class Providers(unittest.TestCase):
             self.github.minted[-2]["permissions"], {"contents": "read", "pull_requests": "write", "checks": "read"}
         )
 
+    def test_a_repository_of_the_installation_that_no_list_names_is_drift(self):
+        # Design 0011 v1.3: the App holds contents write, so it must sit only where a list needs it.
+        self.github.installed = [fake_github.REPO, "example-org/private-notes"]
+        code, _, err = self.run_providers()
+        self.assertEqual(code, 0, err)
+        self.assertIn("app-drift result=drift detail=extra:repository:example-org/private-notes", err.splitlines())
+        self.assertEqual(self.github.minted[-1]["repositories"], [fake_github.REPO.split("/", 1)[1]])
+
+    def test_the_list_of_the_installation_is_read_with_metadata_only(self):
+        code, _, err = self.run_providers()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.github.listed, [{"permissions": {"metadata": "read"}}])
+        self.assertIn("app-drift result=ok detail=none", err.splitlines())
+
+    def test_a_repository_of_the_list_of_the_other_provider_is_no_drift(self):
+        other = fake_github.REPO.split("/", 1)[0] + "/other-repo"
+        self.github.installed = [fake_github.REPO, other]
+        code, _, err = self.run_providers(
+            **self.merge_check_env(MERGE_CHECK_GITHUB_REPOSITORY=f"{fake_github.REPO},{other}")
+        )
+        self.assertEqual(code, 0, err)
+        lines = err.splitlines()
+        self.assertIn("app-drift result=ok detail=none shared=github-merge-check", lines)
+        self.assertIn("app-drift result=ok detail=none provider=github-merge-check shared=github-reviewer", lines)
+
+    def test_a_repository_of_neither_list_is_drift_for_both_providers(self):
+        self.github.installed = [fake_github.REPO, "example-org/private-notes"]
+        code, _, err = self.run_providers(**self.merge_check_env())
+        self.assertEqual(code, 0, err)
+        lines = err.splitlines()
+        detail = "detail=extra:repository:example-org/private-notes"
+        self.assertIn(f"app-drift result=drift {detail} shared=github-merge-check", lines)
+        self.assertIn(f"app-drift result=drift {detail} provider=github-merge-check shared=github-reviewer", lines)
+
+    def test_an_installation_list_that_can_not_be_read_is_drift_and_the_token_still_comes(self):
+        self.github.raw["/installation/repositories"] = b"<html>no</html>"
+        code, _, err = self.run_providers()
+        self.assertEqual(code, 0, err)
+        self.assertIn("app-drift result=drift detail=extra:repository:unread", err.splitlines())
+        self.assertTrue(self.github.minted)
+
+    def test_an_installation_on_all_repositories_is_not_listed(self):
+        self.github.repository_selection = "all"
+        self.run_providers()
+        self.assertEqual(self.github.listed, [])
+
     def test_a_permission_the_app_holds_for_its_reviews_is_no_drift(self):
         # Design 0011 v1.3: the reviewer App holds contents write, so that GitHub counts its approval.
         for granted in (self.github.app_permissions, self.github.installation_permissions):
