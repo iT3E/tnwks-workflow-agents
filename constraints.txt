@@ -48,7 +48,7 @@ pydantic_core==2.50.4
 PyJWT==2.15.1
 python-dateutil==2.9.0.post0
 python-multipart==0.0.37
-PyYAML==6.0.3
+PyYAML==6.0.5
 referencing==0.37.0
 requests==2.34.2
 rpds-py==2026.9.1
