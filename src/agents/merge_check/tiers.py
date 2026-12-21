@@ -35,6 +35,8 @@ import tomllib
 from dataclasses import dataclass, field
 
 PATH = ".github/merge-tiers.toml"
+# The owner-only paths of a repository whose ruleset asks for a code owner review (design 0011 v1.3, 4.5).
+CODEOWNERS = ".github/CODEOWNERS"
 CONTENT_RULES = ("sops", "link_or_submodule", "path_out_of_folder", "unparsed_yaml")
 PROOFS = ("classlist", "number_keys", "state_move")
 LINK_MODES = ("120000", "160000")
@@ -251,3 +253,50 @@ def content_reason(rules: list[str], f: dict, parse_yaml=None) -> str | None:
                 except ValueError:
                     return f"{shown} does not parse as YAML at its {which}, or repeats a key"
     return None
+
+
+def owner_pattern(path: str) -> str:
+    """A pattern of the tier file as CODEOWNERS writes it: from the root, unless it starts with **/."""
+    return path if path.startswith("**/") else "/" + path
+
+
+def owners_problem(found: Tiers, text: str | None) -> str | None:
+    """Design 0011 v1.3 (4.5, item 1): CODEOWNERS and the tier file must name the same owner-only paths.
+
+    The reviewer App never approves a head that matches the hard tier, and the ruleset asks for a code
+    owner review only on the paths of CODEOWNERS. When the two lists differ, one of them is wrong, so the
+    caller sends each head to the owner (fail closed). Checked in both directions: each path of
+    hard.paths and hard.optional_paths has a rule with an owner, and each rule has a path of the tier
+    file. A rule for the file of a marked block is allowed too. Returns the reason, or None.
+    """
+    if text is None:
+        return f"no {CODEOWNERS} on the default branch, so the ruleset asks for no review of the owner"
+    rules, ownerless = set(), []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        pattern, *rest = line.split()
+        owners = []
+        for o in rest:
+            if o.startswith("#"):  # the rest of the line is a comment
+                break
+            owners.append(o)
+        if not owners:
+            ownerless.append(pattern)
+        rules.add(pattern)
+    want = {owner_pattern(p) for p in found.paths}
+    allowed = want | {owner_pattern(b.path) for b in found.blocks}
+    parts = []
+    missing = sorted(want - rules)
+    if missing:
+        parts.append("hard paths with no rule in CODEOWNERS: " + ", ".join(missing))
+    extra = sorted(rules - allowed)
+    if extra:
+        parts.append("rules of CODEOWNERS that are not in the tier file: " + ", ".join(extra))
+    if ownerless:
+        parts.append("rules of CODEOWNERS with no owner: " + ", ".join(sorted(set(ownerless))))
+    if not parts:
+        return None
+    return (f"{CODEOWNERS} and {PATH} on the default branch do not name the same owner-only paths ("
+            + "; ".join(parts) + ")")[:2000]

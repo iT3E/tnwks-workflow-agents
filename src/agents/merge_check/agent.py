@@ -273,6 +273,9 @@ class Run:
         if "inputs" not in self._main:
             tree = self.main_tree(branch)
             paths = [tiers.PATH, BETTERLEAKS_CONFIG]
+            if self.reviews_on:
+                # A change of CODEOWNERS decides each open head again (owners_problem).
+                paths.append(tiers.CODEOWNERS)
             try:
                 found = self.tier_file(branch)
                 paths += sorted({e.script for e in found.exceptions if e.script})
@@ -317,6 +320,17 @@ class Run:
         if isinstance(found, Exception):
             raise found
         return found
+
+    def owners_problem(self, branch: str, found: tiers.Tiers) -> str | None:
+        """On a repository of MERGE_CHECK_REVIEW_REPOSITORIES: why CODEOWNERS and the tier file of the
+        default branch disagree, or None. Read once for each run. A disagreement is logged, and each
+        head goes to the owner with a comment of the App, never an approval (design 0011 v1.3, 4.5)."""
+        if "owners" not in self._main:
+            problem = tiers.owners_problem(found, self.main_text(tiers.CODEOWNERS, branch))
+            if problem:
+                log.warning("%s: %s", self.gh.repo, problem)
+            self._main["owners"] = problem
+        return self._main["owners"]
 
     def main_text(self, path: str, branch: str) -> str | None:
         key = ("text", path)
@@ -517,6 +531,10 @@ class Run:
         if any(not isinstance(n, str) or CONTROL.search(n) for f in files for n in tiers.names(f)):
             return Gate(ACTION, "rule 3: a changed path has a line break or another control character"), None
         rules = self.tier_file(branch)
+        if self.reviews_on:
+            problem = self.owners_problem(branch, rules)
+            if problem:
+                return Gate(ACTION, f"rule 3: {problem}"), None
         base = self.gh.merge_base(self.main_commit(branch), sha)
         links = "link_or_submodule" in rules.rules
         modes, base_modes = (self.gh.tree(sha), self.gh.tree(base)) if links else ({}, {})
