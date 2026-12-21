@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.10.0 - 2026-12-21
+
+### Added
+
+* merge check: on a repository with the review ruleset, CODEOWNERS and the tier file of main must name the same owner-only paths. A mismatch or a missing file sends each head to the owner with a comment of the App, never an approval (design 0011 v1.3, 4.5 item 1).
+
 ## v0.9.0 - 2026-12-21
 
 ### Added
