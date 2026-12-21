@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.12.2 - 2026-12-21
+
+### Fixed
+
+* Dependency updates: fix(python): update pyyaml to 6.0.5 (#81)
+
 ## v0.12.1 - 2026-12-21
 
 ### Fixed
