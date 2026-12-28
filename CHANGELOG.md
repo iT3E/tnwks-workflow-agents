@@ -3,6 +3,16 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.13.0 - 2026-12-28
+
+### Added
+
+* The merge check has a proof for a sealed change: it compares the bytes at the head with the seal records of the write guard. It is off until the tier file has the table [sealed]. The providers command makes the provider seal-records when SEAL_RECORDS_KEY is set
+
+### Fixed
+
+* The classlist proof of the merge check reads YAML files with tags of an app, such as !env_var and !include
+
 ## v0.12.3 - 2026-12-21
 
 ### Fixed
