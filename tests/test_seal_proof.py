@@ -553,7 +553,7 @@ class AnyTag(unittest.TestCase):
         import yaml
 
         text = "a: !!python/object/apply:os.getcwd []\nb: !!python/name:os.getcwd x\n"
-        self.assertEqual(yaml.load(text, Loader=proofs.any_tag_loader()), {"a": [], "b": "x"})  # noqa: S506
+        self.assertEqual(yaml.load(text, Loader=proofs.any_tag_loader()), {"a": [], "b": "x"})
 
 
 if __name__ == "__main__":

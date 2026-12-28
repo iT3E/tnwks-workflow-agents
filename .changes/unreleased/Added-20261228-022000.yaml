@@ -1,0 +1,3 @@
+kind: Added
+body: 'The merge check has a proof for a sealed change: it compares the bytes at the head with the seal records of the write guard. It is off until the tier file has the table [sealed]. The providers command makes the provider seal-records when SEAL_RECORDS_KEY is set'
+time: 2026-12-28T02:20:00Z

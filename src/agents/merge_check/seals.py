@@ -205,7 +205,7 @@ def fetch(url: str, key: str) -> list[Record]:
 
 # ---- the proof
 def blob_sha(data: bytes) -> str:
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324  (the id of a git blob)
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # the id of a git blob
 
 
 def sealed_at(data: bytes | None) -> datetime:

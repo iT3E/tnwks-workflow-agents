@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'The classlist proof of the merge check reads YAML files with tags of an app, such as !env_var and !include'
+time: 2026-12-28T02:20:00Z

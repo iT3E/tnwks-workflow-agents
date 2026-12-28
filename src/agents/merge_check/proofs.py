@@ -261,7 +261,7 @@ def flux_names(root: Path) -> dict[str, set[str]]:
         if not f.is_file() or f.suffix not in (".yaml", ".yml"):
             continue
         try:
-            docs = list(yaml.load_all(f.read_text(encoding="utf-8"), Loader=loader))  # noqa: S506  (a safe loader)
+            docs = list(yaml.load_all(f.read_text(encoding="utf-8"), Loader=loader))
         except (yaml.YAMLError, UnicodeDecodeError) as e:
             raise ValueError(f"{f.relative_to(root)} does not parse") from e
         for d in docs:
