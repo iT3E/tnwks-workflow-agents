@@ -518,6 +518,24 @@ class Providers(unittest.TestCase):
         self.assertFailedCleanly(code, out, err, "github-token", "github-merge-check")
         self.assertIn("repositories of one owner", err)
 
+    def test_with_no_key_of_the_seal_records_their_provider_is_not_configured(self):
+        for env in ({}, {"SEAL_RECORDS_KEY": " "}):
+            with self.subTest(env):
+                code, out, err = self.run_providers(**env)
+                self.assertEqual(code, 0, err)
+                self.assertIn("provider seal-records: not configured", out.splitlines())
+                self.assertFalse((self.state / "providers" / "seal-records.json").exists())
+
+    def test_the_key_of_the_seal_records_makes_and_updates_their_provider(self):
+        for key, word in (("test-seal-key-one", "created"), ("test-seal-key-two", "updated")):
+            with self.subTest(word):
+                code, out, err = self.run_providers(SEAL_RECORDS_KEY=key)
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"provider seal-records: {word}", out.splitlines())
+                self.assertEqual(self.stored("providers", "seal-records")["sha256"], sha(key))
+                self.assertNoSecret(out, err)
+                self.assertNotIn(key, out + err + json.dumps(self.calls()))
+
     def test_each_result_line_starts_the_line(self):
         _, out, err = self.run_providers(FAKE_OPENSHELL_MODE="gateway-down")
         for line in (out + err).splitlines():

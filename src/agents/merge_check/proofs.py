@@ -229,6 +229,25 @@ def made_names(lists: dict) -> dict[str, set[str]]:
     }
 
 
+def any_tag_loader():
+    """The safe loader of PyYAML that takes a tag it does not know (!env_var or !include of an app config)
+    as the plain value under it. It makes texts, lists and maps only, never an object."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def plain(loader, node):
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node, deep=True)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        return loader.construct_scalar(node)
+
+    Loader.add_constructor(None, plain)
+    return Loader
+
+
 def flux_names(root: Path) -> dict[str, set[str]]:
     """Each Flux Kustomization (namespace/name), HelmRelease (name) and namespace that a file of the tree names.
 
@@ -236,12 +255,13 @@ def flux_names(root: Path) -> dict[str, set[str]]:
     ValueError for a file that does not parse."""
     import yaml
 
+    loader = any_tag_loader()
     found = {"kustomizations": set(), "helmreleases": set(), "namespaces": set()}
     for f in sorted(root.rglob("*")):
         if not f.is_file() or f.suffix not in (".yaml", ".yml"):
             continue
         try:
-            docs = list(yaml.safe_load_all(f.read_text(encoding="utf-8")))
+            docs = list(yaml.load_all(f.read_text(encoding="utf-8"), Loader=loader))
         except (yaml.YAMLError, UnicodeDecodeError) as e:
             raise ValueError(f"{f.relative_to(root)} does not parse") from e
         for d in docs:

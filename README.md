@@ -174,6 +174,8 @@ The `merge-check` agent adds:
 | `MERGE_CHECK_REVIEW_REPOSITORIES` | Optional: the repositories, of `MERGE_CHECK_REPOSITORIES`, where the reviewer App also reviews each agent head (design 0011 v1.3): an approval on a model yes, a comment on each result that goes to the owner. Needs pull requests: write. From 0.10.0 it also reads `.github/CODEOWNERS` of the default branch there: when CODEOWNERS and the tier file do not name the same owner-only paths (in both directions, each rule with an owner), or CODEOWNERS is missing, each head goes to the owner with a comment, never an approval, and CODEOWNERS joins the inputs of the gate |
 | `MERGE_CHECK_REVIEWER_LOGIN` | The login of the reviewer App (`name[bot]`), to find its own reviews. Needed with `MERGE_CHECK_REVIEW_REPOSITORIES` |
 | `privacy_terms` (request body) | The privacy terms, in the form that `bin/privacy-check` reads. Not a variable of the sandbox: the run job sends them in the body of `POST /invocations`, beside `input`, from its own `PRIVACY_TERMS`. A request with no terms, or terms that do not read, fails the run |
+| `MERGE_CHECK_SEAL_URL` | Optional: the URL of the seal records of the write guard, for the seal proof (table `[sealed]` of the tier file) |
+| `SEAL_RECORDS_KEY` | Optional: the bearer of that read, from the provider `seal-records`. Without the two variables, no sealed change passes |
 | `BETTERLEAKS` | Optional: the scanner, default `/usr/local/bin/betterleaks` (in the image) |
 
 ### Environment of `run-job`
@@ -292,6 +294,11 @@ The reviewer App holds contents write (design 0011 v1.3), so it must sit only
 where a list needs it. Each credential is an
 env var of the CLI (`--credential NAME`), never a command argument, and no
 key or token goes to the log.
+
+When `SEAL_RECORDS_KEY` is set, the run last updates or creates `seal-records` with
+it (the profile `workflow-seal-records`: GET `/seals` of the write guard only), for
+the seal proof of the merge check. Without it, the run logs
+`provider seal-records: not configured`.
 
 Log lines and exit codes, as the alerts of tnwks-ops read them: `workflow-providers
 result=ok` and exit 0; one `workflow-providers result=failed step=<step>
@@ -424,6 +431,27 @@ path = "kubernetes/apps/flux-system/admission/app/policy.yaml"
 proof = "classlist"
 script = "kubernetes/apps/flux-system/admission/classlist.py"
 ```
+
+The optional table `[sealed]` turns on the seal proof (`src/agents/merge_check/seals.py`
+holds its rules). Without the table, each encrypted file goes to the owner:
+
+```toml
+[sealed]
+targets = "kubernetes/apps/ai/agents/infra/agent/config/seal-targets.yaml"
+```
+
+`targets` is the target list, a file that `[hard] paths` covers with no
+exception. The proof takes the content rule `sops` away from a pull request that
+changes all copies of one target of that list on the default branch and no
+other path, a changelog fragment included. Each file must be a plain file, and
+the sha256 of its bytes at the head must be in one seal record of the write
+guard, under one request ID, with no newer seal of the target. A target of
+another domain than `infra`, a target with `card: true` and a new file also need a
+card ID in that record. Each other rule of the hard tier and the scan of rule 6
+still hold. No model reads a sealed file, and no reason holds a digest or a part
+of a file. When the write guard gives no whole answer, the head does not pass
+and the next run asks again. A pass has the external id `fp:<fingerprint>:seal`:
+each run decides it again, since a newer seal is no change on GitHub.
 
 The proof `state_move` reads the file as TOML at the base and the head and
 passes one change of the state move of a Terraform root, nothing else
@@ -600,6 +628,7 @@ trace collector, the Kubernetes API and the OpenShell CLI are fakes in
 | `test_contract.py` | The two paths for each agent of the image. The image with no command serves `AGENT_NAME` on 8080. Each span of a run is at the collector before the answer, and no text of the run is in a span |
 | `test_renovate_reviewer.py` | Read tools only, one comment, the gates, the allowed GitHub paths, no untrusted comment in the model input |
 | `test_run_receiver.py` | The token, the list of agents, the Job from the template, one run for one key, the status codes, the kept result when the pod is gone, and the check of the Sandbox record after a run |
+| `test_seal_proof.py` | The seal proof of the merge check: each rule and each refusal, the strict read of the records and of the target list, off by default, no model call and no content of a sealed file in a log or a post, a fault of the write guard, a push during a run; and the loader of the class lists with unknown tags |
 | `test_providers.py` | The providers command with a fake CLI and a fake GitHub App: import, unchanged and updated profiles, created and updated providers, each failed step and its line, the drift line, a token with other permissions, and no credential in a log or a command line |
 | `test_run_job.py` | The whole run with a fake CLI and a fake API for the Sandbox records, the delete on each failure and on SIGTERM, and the sweep through the gateway and through the API, with a record that the gateway leaves or forgets |
 | `kind/test_on_kind.py` | CI only, on the host of the job: the whole run on a kind cluster (below) |

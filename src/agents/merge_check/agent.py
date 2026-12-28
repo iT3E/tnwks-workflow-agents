@@ -30,6 +30,9 @@ Environment:
     MERGE_CHECK_OWNER_ID              the numeric id of the user account of the owner
     MERGE_CHECK_APP_ID                the App ID of the reviewer App, to find its own check runs
     BETTERLEAKS                       the scanner, default /usr/local/bin/betterleaks
+    MERGE_CHECK_SEAL_URL              the seal records of the write guard (GET), for the seal proof (seals.py)
+    SEAL_RECORDS_KEY                  the bearer of that read; a placeholder in a sandbox. Without the two, a
+                                      sealed change goes to the owner, as with no [sealed] in the tier file
 
 The privacy terms, in the form of bin/privacy-check, come in the body of the request (privacy_terms, see
 BODY_KEYS), from the PRIVACY_TERMS of the run job: never from a variable of the sandbox, which the
@@ -49,7 +52,7 @@ from pathlib import Path
 
 from contract import ConfigError, InputError
 
-from . import gate, model, proofs, prompt, scan, tiers
+from . import gate, model, proofs, prompt, scan, seals, tiers
 from .gate import ACTION, SUCCESS, Gate
 from .github import REPO_PATTERN, GitHubError, Repo
 
@@ -279,6 +282,8 @@ class Run:
             try:
                 found = self.tier_file(branch)
                 paths += sorted({e.script for e in found.exceptions if e.script})
+                if found.seal_targets:
+                    paths.append(found.seal_targets)
                 workflow = found.build_workflow
                 if isinstance(workflow, str) and WORKFLOW_PATH.fullmatch(workflow) and workflow not in paths:
                     paths.append(workflow)
@@ -297,13 +302,15 @@ class Run:
             }
         return self._main["inputs"]
 
-    def record(self, branch: str) -> str:
+    def record(self, branch: str, more: dict | None = None) -> str:
         """The main inputs a gate was decided on, and when: one JSON line in the output.text of each
         Merge gate run. The write guard refuses a green gate whose files differ from the blobs on the
-        default branch now."""
+        default branch now. more: the files of one result besides those of each head (Gate.files)."""
         self.main_inputs(branch)
         now = utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
-        return json.dumps(self._main["record"] | {"decided_at": now}, sort_keys=True, separators=(",", ":"))
+        record = self._main["record"] | {"decided_at": now}
+        record["files"] = (more or {}) | record["files"]
+        return json.dumps(record, sort_keys=True, separators=(",", ":"))
 
     def tier_file(self, branch: str) -> tiers.Tiers:
         if "tiers" not in self._main:
@@ -406,6 +413,13 @@ class Run:
             if result.record == "<check>":
                 result.record = posted.get("html_url") or f"check run {posted.get('id')}"
         gate_id = ("fp:retry" if result.retry else f"fp:{fp}") + carry
+        if result.sealed and not result.retry:
+            # Not the id of an unchanged head (above): the next run asks the write guard again. It posts
+            # only when the result changed.
+            gate_id = f"fp:{fp}:seal"
+            shown = (last or {}).get("output") or {}
+            if last_id == gate_id and last.get("conclusion") == SUCCESS and shown.get("title") == result.reason[:200]:
+                return out | {"result": "unchanged", "gate": SUCCESS}
         self.gh.post_check_run(self.gate_body(pr, result, gate_id))
         out |= {"result": result.conclusion, "gate": result.conclusion, "reason": result.reason}
         if result.retry:
@@ -484,7 +498,7 @@ class Run:
             "output": {
                 "title": result.reason[:200],
                 "summary": "\n\n".join(lines)[:60000],
-                "text": self.record(self.main_branch(pr)),
+                "text": self.record(self.main_branch(pr), result.files),
             },
         }
 
@@ -545,11 +559,20 @@ class Run:
             old = f.get("previous_filename") or f["filename"]
             f["base"] = None if f.get("status") == "added" else self.gh.text_at(old, base)
 
-        # Rule 4: the hard tier, with the two exceptions.
+        # Rule 4: the hard tier, with its exceptions. The seal proof lifts the content rule sops only: a
+        # hard path, a marked block and each other content rule still hold for a sealed file.
         hard, waits, notes = [], [], []
+        content, sealed = rules.rules, None
+        if rules.seal_targets and any(tiers.is_sealed(f) for f in files):
+            sealed = self.seal(files, rules, branch, base, sha)
+            if sealed.ok:
+                content = [r for r in content if r != "sops"]
+            else:
+                hard.append(sealed.reason)
+                retry = retry or sealed.retry
         for f in files:
             shown = f["filename"]
-            reason = tiers.content_reason(rules.rules, f, yaml_strict)
+            reason = tiers.content_reason(content, f, yaml_strict)
             if reason:
                 hard.append(reason)
                 continue
@@ -572,6 +595,13 @@ class Run:
                 notes.append(proof.reason)
         if hard:
             return Gate(ACTION, "rule 4: the hard tier: " + "; ".join(hard[:5]), retry=retry), None
+        if sealed is not None:
+            # The proof decides, and no model sees a sealed file. The scan runs here, on the whole files.
+            text = "\n".join(f"{f['filename']}\n{f['head']}" for f in files)
+            held = self.scan_block(sha, text, branch, post=last_check is None)
+            if held is not None:
+                return held
+            return Gate(SUCCESS, sealed.reason, retry=retry, sealed=True, files=sealed.main), None
 
         # Rule 5: each file has a diff, and the diff fits.
         no_diff = [f["filename"] for f in files if not isinstance(f.get("patch"), str) or not f["patch"]]
@@ -695,6 +725,29 @@ class Run:
         if w.get("status") != "completed" or w.get("conclusion") != "success":
             return "that did not succeed"
         return None
+
+    def seal(self, files: list[dict], rules: tiers.Tiers, branch: str, base: str, sha: str) -> seals.Result:
+        """The seal proof (seals.py) of the head. The target list is the one of the default branch, and each
+        file is read as bytes at the commit of its tree."""
+        import yaml
+
+        text = self.main_text(rules.seal_targets, branch) or ""
+        try:
+            yaml_strict(text)
+            targets = seals.read_targets(yaml.safe_load(text))
+        except (ValueError, yaml.YAMLError) as e:
+            return seals.Result(False, f"the seal record: the target list is not valid ({e})")
+        commits = {"head": sha, "main": self.main_commit(branch)}
+        url, key = (os.environ.get(n, "").strip() for n in ("MERGE_CHECK_SEAL_URL", "SEAL_RECORDS_KEY"))
+        return seals.prove(
+            targets,
+            files,
+            self.gh.tree_entries(sha),
+            self.gh.tree_entries(base),
+            self.main_tree(branch),
+            lambda path, where: self.gh.bytes_at(path, commits[where]),
+            lambda: seals.fetch(url, key),
+        )
 
     def prove(self, ex: tiers.Exemption, f: dict, others: list[dict], branch: str, base: str, pr: dict, base_events):
         sha = pr["head"]["sha"]

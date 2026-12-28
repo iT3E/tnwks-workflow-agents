@@ -7,6 +7,8 @@ matches decides (agent.py applies them in that order):
     2  a valid owner command names this head                         success
     3  the files, the diff or the tier file can not be read          action required
     4  a path in the hard tier that no exception covers              action required
+       a sealed change that the seal proof passes (seals.py; off     success, no model call
+       until the tier file has [sealed]), after the scan of rule 6
     5  a file with no diff, or more than 60,000 characters of diff   action required
     6  a privacy term or a secret in the diff                         action required, no model call
     7  the model answer is not valid, or the call fails               action required
@@ -16,7 +18,7 @@ matches decides (agent.py applies them in that order):
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
@@ -47,6 +49,11 @@ class Gate:
     # The result can change with no change on GitHub that the fingerprint sees
     # (the activity API lags): the next run decides again.
     retry: bool = False
+    # A pass of the seal proof: each run decides it again, as a newer seal is no change on GitHub.
+    sealed: bool = False
+    # More files of the default branch that the result was decided on, path to blob: they go into the record
+    # of the gate, so the write guard refuses the merge when one of them changes.
+    files: dict = field(default_factory=dict)
 
 
 def when(stamp: str | None) -> datetime | None:
