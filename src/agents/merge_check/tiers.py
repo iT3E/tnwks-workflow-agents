@@ -16,6 +16,8 @@ can not change its own tier.
     [[exceptions]]                           # a file that leaves the hard tier on a proof
     path = "pattern"
     proof = "classlist" | "number_keys" | "state_move"
+    [sealed]                                 # optional: the proof of a sealed change (seals.py)
+    targets = "file"                         # the target list, a file of hard.paths
 
 A pattern that ends in `/` is a folder. A `*` matches one part of a path. A
 pattern that starts with `**/` matches in any folder. A pattern, a block or
@@ -74,6 +76,8 @@ class Tiers:
     # The workflow file of the CI run whose job Build Success proof 3 counts, as the tier file has it.
     # Proof 3 checks it (agent.Run.build_origin): a missing or bad value fails the proof.
     build_workflow: object = None
+    # The path of the target list of the seal proof (seals.py). Empty: the proof is off.
+    seal_targets: str = ""
 
 
 def pattern_regex(pattern: str) -> re.Pattern:
@@ -108,7 +112,7 @@ def parse(text: str, main_paths: set[str], main_text=None) -> Tiers:
         data = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, UnicodeError) as e:
         raise TierError(f"{PATH} is not TOML: {e}") from None
-    known = {"hard", "exceptions", "build_success_workflow"}
+    known = {"hard", "exceptions", "build_success_workflow", "sealed"}
     if set(data) - known:
         raise TierError(f"{PATH}: unknown tables {sorted(set(data) - known)}")
     hard = data.get("hard")
@@ -159,8 +163,22 @@ def parse(text: str, main_paths: set[str], main_text=None) -> Tiers:
         if script and script not in main_paths:
             raise TierError(f"{PATH}: the script {script!r} is not on the default branch")
         tiers.exceptions.append(Exemption(e["path"], e["proof"], script))
+    if "sealed" in data:
+        sealed = data["sealed"]
+        path = sealed.get("targets") if isinstance(sealed, dict) and set(sealed) == {"targets"} else None
+        if not isinstance(path, str) or path not in main_paths:
+            raise TierError(f"{PATH}: [sealed] holds targets only, a file of the default branch")
+        if not any(matches(p, path) for p in tiers.paths) or any(matches(e.path, path) for e in tiers.exceptions):
+            # The owner merges each change of the target list.
+            raise TierError(f"{PATH}: the target list {path!r} must be in hard.paths, with no exception")
+        tiers.seal_targets = path
     tiers.build_workflow = data.get("build_success_workflow")
     return tiers
+
+
+def is_sealed(f: dict) -> bool:
+    """Whether the content rule sops holds for a changed file."""
+    return content_reason(["sops"], f) is not None
 
 
 def names(f: dict) -> list[str]:

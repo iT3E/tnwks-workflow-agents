@@ -18,7 +18,10 @@ the same, so the alerts and the runbook that read them still hold. Each run:
      reviewer App of the merge check and the provider github-merge-check.
      Its permission list may hold no more than checks:write,
      pull_requests:write and actions, contents and metadata read. With no App ID it logs
-     "provider github-merge-check: not configured" and goes on.
+     "provider github-merge-check: not configured" and goes on;
+  7. when SEAL_RECORDS_KEY is set, updates (or creates) seal-records with it:
+     the read of the seal records of the write guard, for the merge check.
+     Without it, it logs "provider seal-records: not configured".
 
 A failure that a new token can't fix (the gateway, a profile, the model
 provider) stops the run before the token call. Each failure logs one line,
@@ -53,6 +56,7 @@ Environment:
     /github-app-merge-check/private-key.pem), MERGE_CHECK_GITHUB_REPOSITORY (one
     or more owner/name of one owner, comma separated), MERGE_CHECK_GITHUB_APP_PERMISSIONS
                             the second App, for the provider github-merge-check
+    SEAL_RECORDS_KEY        optional: the bearer for the provider seal-records
 """
 
 import hashlib
@@ -74,6 +78,7 @@ ANNOTATION = "workflow-agents/source-sha256"
 MODEL_PROVIDER = ("model-gateway", "workflow-model-gateway", "MODEL_GATEWAY_KEY")
 GITHUB_PROVIDER = ("github-reviewer", "workflow-github-reviewer", "GITHUB_TOKEN")
 MERGE_CHECK_PROVIDER = ("github-merge-check", "workflow-merge-check", "GITHUB_TOKEN")
+SEAL_PROVIDER = ("seal-records", "workflow-seal-records", "SEAL_RECORDS_KEY")
 ID_LINE = re.compile(r"^id: *(.*)$", re.MULTILINE)
 
 
@@ -199,6 +204,11 @@ class Sync:
             self.github(MERGE_CHECK_PROVIDER, github_app.MERGE_CHECK)
         else:
             say(f"provider {MERGE_CHECK_PROVIDER[0]}: not configured")
+        # Last, so that a fault here does not keep the providers above from a new token.
+        if self.environ.get(SEAL_PROVIDER[2], "").strip():
+            self.provider(*SEAL_PROVIDER)
+        else:
+            say(f"provider {SEAL_PROVIDER[0]}: not configured")
         say("workflow-providers result=ok")
 
     def github(self, provider: tuple[str, str, str], app: github_app.App) -> None:

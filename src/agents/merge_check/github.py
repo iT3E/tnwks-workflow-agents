@@ -161,6 +161,15 @@ class Repo:
 
     def text_at(self, path: str, ref: str) -> str | None:
         """The text of a file at a commit, or None when it is not there or is not UTF-8 text."""
+        data = self.bytes_at(path, ref)
+        try:
+            return None if data is None else data.decode("utf-8")
+        except UnicodeDecodeError:
+            # A binary file: it has no diff either, so rule 5 sends it to the owner.
+            return None
+
+    def bytes_at(self, path: str, ref: str) -> bytes | None:
+        """The bytes of a file at a commit, or None when it is not there."""
         if not path or path.startswith("/") or ".." in path.split("/"):
             raise ValueError(f"not a repository path: {path!r}")
         try:
@@ -175,11 +184,7 @@ class Repo:
             return None
         if r.status_code >= 400:
             raise GitHubError(f"GET contents answered {r.status_code}")
-        try:
-            return r.content.decode("utf-8")
-        except UnicodeDecodeError:
-            # A binary file: it has no diff either, so rule 5 sends it to the owner.
-            return None
+        return r.content
 
     def tree_entries(self, ref: str) -> dict[str, dict]:
         """Each file of a commit, by path, with its mode and its blob sha."""
