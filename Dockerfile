@@ -6,7 +6,7 @@
 # that `serve` starts (README, "The image contract").
 
 # Base image pinned by tag and digest (Debian 13 "trixie", Python 3.13).
-ARG PYTHON_IMAGE=python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+ARG PYTHON_IMAGE=python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 # The OpenShell release of the sandbox layer, at its tag and digest, as in the
 # agent image. Nothing copies from this stage, so a build skips it. The test
