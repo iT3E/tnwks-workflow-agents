@@ -163,8 +163,8 @@ The `merge-check` agent adds:
 | --- | --- |
 | `MODEL_GATEWAY_URL`, `MODEL_GATEWAY_KEY`, `MODEL_MAX_TOKENS` | As for the Renovate reviewer |
 | `MODEL_ID` | Unset or `agents-workflows`, the LiteLLM name of the workflow agents. Another name is a config error: a move of the model is a change of that name in LiteLLM |
-| `MERGE_CHECK_EFFORT` | Optional: the effort of the one call, default `high` |
-| `MERGE_CHECK_MODEL_TIMEOUT_SECONDS` | Optional: the time of the one call, default 300. A timeout sends the head to the owner |
+| `MERGE_CHECK_EFFORT` | Optional: the effort of each call, default `high` |
+| `MERGE_CHECK_MODEL_TIMEOUT_SECONDS` | Optional: the time of each call, default 300. A timeout sends the head to the owner |
 | `GITHUB_TOKEN` | The token of the reviewer App, from the provider `github-merge-check` |
 | `GITHUB_API_URL` | Optional, default `https://api.github.com` |
 | `MERGE_CHECK_REPOSITORIES` | The repositories it may check, comma separated. Any other gets `400` |
@@ -397,10 +397,11 @@ from the top; the first that matches decides:
 | - | The pull request is a draft | `action_required`, no model call |
 | 3 | The files, the diff or the tier file can not be read, the tier file is not valid, the pull request has more than 100 files, a path holds a control character, or the code fails on the head | `action_required` |
 | 4 | A path, a marked block or a content rule of the hard tier, that no proven exception covers | `action_required` |
-| 5 | A file has no diff, or the diff has more than 60,000 characters | `action_required` |
+| 5 | A file has no diff, or the diff has more than 200,000 characters | `action_required` |
 | 6 | The diff holds a privacy term or a secret (betterleaks, with the config of the default branch), or the scan can not run | `action_required`, no model call |
 | 7 | The call fails or times out, or the answer is not one JSON line with the id of the pull request, five JSON booleans and a `merge` that matches them | `action_required` |
-| 8 | One of the five flags is true | `action_required` |
+| 8 | One of the five flags is true: the model reviews the head a second time, with the flags and the reason of the first review. It finds that data is deleted, or that the owner must decide | `action_required` |
+| 8 | One of the five flags is true, and the second review finds neither | `success` |
 | 9 | All five flags are false | `success` |
 
 The owner command is a comment that holds only `/approve-merge` and the full
@@ -416,8 +417,9 @@ check, with a retry), and the run ends as failed so the alert fires.
 The tier file is `.github/merge-tiers.toml` of the default branch (never of
 the head): `[hard] paths` and `optional_paths`, `[[hard.blocks]]` (a file and two marker lines),
 `[hard.content] rules` (`sops`, `link_or_submodule`, `path_out_of_folder`,
-`unparsed_yaml`) and `[[exceptions]]` with the proof `number_keys`, `classlist` or
-`state_move`. The `classlist` exception needs a third key, `script`: the path
+`unparsed_yaml`) and `[[exceptions]]` with the proof `number_keys`, `setting_keys`, `classlist` or
+`state_move`. `setting_keys` passes a change of the agent config that is only below the paths of
+`SETTING_KEYS` (settings that are no permission) or in the number limits; the model then reviews it. The `classlist` exception needs a third key, `script`: the path
 of the generator on the default branch, which the proof runs. A pattern, a
 block, an exception or a `script` that matches no file of the default branch
 is an error. A pattern of `optional_paths` may match no file: it is for a
@@ -515,20 +517,30 @@ sends the head to the owner (rule 3), and the next run tries again. A
 head that adds a
 Flux Kustomization stays with the owner.
 
-The model call is one request with no tools: the prompt of
+A model call is one request with no tools: the prompt of
 `src/agents/merge_check/prompt.py`, then the block of the pull request (its
 id, the changed paths, the diff), never the title, the body, a comment or a
 commit message. The code reads the five flags and checks `merge` against
 them; it never reads `merge` as the result.
 
+When a flag is true, the model gets a second request: the prompt `SECOND` of the
+same file with the flags and the reason of the first review, then the same
+block. The code reads `deletes_data` and `needs_owner` of that answer: one of
+them true sends the head to the owner, both false let it pass. A second call
+that fails, or an answer that is not valid, sends the head to the owner (rule 7).
+The prompt has one decided case: a move of the release of the agent image is
+alone no reason to ask the owner.
+
 Each handled head gets a `Merge gate` run (`success`, `failure` or
 `action_required`, the reason in its title and summary, and what made a
 success: the owner command or the `Merge check` run). A head with no
-`Merge check` run gets one: `success` for five false flags, `neutral` for a
-flag, an error or no call, with the flags and the reason of the model. Its
+`Merge check` run gets one: `success` for five false flags or a head that the
+second review clears, `neutral` for a flag that it holds, an error or no call,
+with the flags and the reason of each review. Its
 `external_id` keeps the flags and the key of the prompt
 (`flags:00000:<key>`, the first 16 hex characters of the SHA-256 of the
-prompt of the repository). A later run reuses an answer that was made under
+prompts of the repository). After a flag comes the result of the second review:
+`-n` cleared, `-o` the owner decides, `-d` data is deleted (`flags:00001-n:<key>`). A later run reuses an answer that was made under
 the same prompt and is newer than the last change of the base, and asks the
 model no second time for one head; a new prompt asks it again. A change of
 base whose `created_at` is missing or can not be read voids a stored answer, as

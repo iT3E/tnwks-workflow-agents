@@ -42,16 +42,27 @@ def answer(**flags) -> str:
     return json.dumps(data, separators=(",", ":"))
 
 
-class Ask:
-    """The model call, faked: it keeps each text and answers with a reply or raises."""
+def second_answer(**fields) -> str:
+    data = {"pr": f"{fm.REPO}#{fm.NUMBER}", "confirmed_flags": [], "deletes_data": False, "needs_owner": False}
+    return json.dumps(data | {"reason": "looked again"} | fields, separators=(",", ":"))
 
-    def __init__(self, reply: str = MERGE_ANSWER, error: Exception | None = None):
+
+class Ask:
+    """The model call, faked: it keeps each text and answers with a reply or raises. The second review
+    gets its own reply (or error); by default it agrees that the owner must decide."""
+
+    def __init__(self, reply: str = MERGE_ANSWER, error: Exception | None = None, second: str | Exception = ""):
         self.reply, self.error, self.texts = reply, error, []
+        self.second = second or second_answer(needs_owner=True)
 
     def __call__(self, text: str, name: str) -> str:
         self.texts.append(text)
         if self.error:
             raise self.error
+        if text.startswith("You are the second reviewer"):
+            if isinstance(self.second, Exception):
+                raise self.second
+            return self.second
         return self.reply
 
 
@@ -261,12 +272,12 @@ class Rules(Base):
         head, ask = self.run_once()
         self.assertIn("rule 5", head["reason"])
         self.gh.posted.clear()
-        self.gh.files = [fm.file_entry(fm.PATH, "+" + "x" * 60_000)]
+        self.gh.files = [fm.file_entry(fm.PATH, "+" + "x" * 200_000)]
         head, ask = self.run_once()
-        self.assertIn("60001", head["reason"])
+        self.assertIn("200001", head["reason"])
         self.assertEqual(ask.texts, [])
         self.gh.posted.clear()
-        self.gh.files = [fm.file_entry(fm.PATH, "+" + "x" * 59_999)]
+        self.gh.files = [fm.file_entry(fm.PATH, "+" + "x" * 199_999)]
         head, ask = self.run_once()
         self.assertEqual(head["gate"], "success")
 
@@ -485,10 +496,14 @@ class ClassList(Base):
     def setUp(self):
         super().setUp()
         self.gh.main["kubernetes/apps/flux-system/admission/classlist.py"] = CLASSLIST
-        self.gh.base = self.gh.main | class_files(["app-a", "app-b"]) | {
-            "kubernetes/apps/a/ks.yaml": ks("app-a"),
-            "kubernetes/apps/b/ks.yaml": ks("app-b"),
-        }
+        self.gh.base = (
+            self.gh.main
+            | class_files(["app-a", "app-b"])
+            | {
+                "kubernetes/apps/a/ks.yaml": ks("app-a"),
+                "kubernetes/apps/b/ks.yaml": ks("app-b"),
+            }
+        )
         self.gh.files = [fm.file_entry(POLICY, "@@ -1 +1 @@\n-x\n+y")]
 
     def head(self, files: dict[str, str], drop: tuple = ()):
@@ -1247,7 +1262,7 @@ class KeptAnswer(Base):
     def test_a_kept_flag_still_sends_the_head_to_the_owner(self):
         self.gh.fail_check_posts = 1
         self.run_once(Ask(answer(deletes_data=True)))
-        code = gate.flags_code({name: name == "deletes_data" for name in gate.FLAGS})
+        code = gate.flags_code({name: name == "deletes_data" for name in gate.FLAGS}) + "-o"
         self.assertRegex(self.last_gate()["external_id"], rf"^fp:retry:flags:{code}:{KEY}:{STAMP}$")
         head, ask = self.run_once()
         self.assertEqual(ask.texts, [])
@@ -1414,6 +1429,16 @@ class Reviews(Base):
         self.assertEqual((r["state"], r["commit_id"]), ("APPROVED", fm.HEAD))
         self.assertIn(gate.MODEL_YES, r["body"])
 
+    def test_a_head_that_the_second_review_clears_gets_the_approval(self):
+        ask = Ask(answer(guardrail=True), second=second_answer(confirmed_flags=["guardrail"]))
+        head, _ = self.run_once(ask)
+        self.assertEqual((head["gate"], head["review"]), ("success", "approved"))
+        self.assertIn(gate.SECOND_YES, self.gh.reviews[-1]["body"])
+
+    def test_a_head_that_the_second_review_holds_gets_a_comment(self):
+        head, _ = self.run_once(Ask(answer(guardrail=True)))
+        self.assertEqual((head["gate"], head["review"]), ("action_required", "commented"))
+
     def test_a_second_run_posts_no_second_review(self):
         self.run_once()
         head, _ = self.run_once()
@@ -1515,7 +1540,9 @@ class Units(unittest.TestCase):
         self.assertTrue(any(tiers.matches(p, "prompts/review.md") for p in found.paths))
         self.assertTrue(any(tiers.matches(p, "a/skills/x/SKILL.md") for p in found.paths))
         for why, bad in {
-            "a plain pattern that matches no file": fm.TIERS.replace('  ".github/",', '  ".github/",\n  "prompts/",', 1),
+            "a plain pattern that matches no file": fm.TIERS.replace(
+                '  ".github/",', '  ".github/",\n  "prompts/",', 1
+            ),
             "a bad pattern": '[hard]\noptional_paths = ["../x"]\n',
             "not a list": '[hard]\noptional_paths = "prompts/"\n',
             "in both lists": fm.TIERS.replace("[hard]\n", '[hard]\noptional_paths = [".github/"]\n', 1),
@@ -1617,11 +1644,22 @@ class Config(unittest.TestCase):
             "MERGE_CHECK_OWNER_ID": "1",
             "MERGE_CHECK_APP_ID": "2",
         }
-        with mock.patch.dict(os.environ, good | {"MERGE_CHECK_REVIEW_REPOSITORIES": fm.REPO, "MERGE_CHECK_REVIEWER_LOGIN": fm.REVIEWER}, clear=True):
+        with mock.patch.dict(
+            os.environ,
+            good | {"MERGE_CHECK_REVIEW_REPOSITORIES": fm.REPO, "MERGE_CHECK_REVIEWER_LOGIN": fm.REVIEWER},
+            clear=True,
+        ):
             merge_check.check_config()
         login = {"MERGE_CHECK_REVIEWER_LOGIN": fm.REVIEWER}
-        for extra in ({"MERGE_CHECK_REVIEW_REPOSITORIES": fm.REPO}, {"MERGE_CHECK_REVIEW_REPOSITORIES": "other/repo"} | login):
-            with self.subTest(extra), mock.patch.dict(os.environ, good | extra, clear=True), self.assertRaises(ConfigError):
+        for extra in (
+            {"MERGE_CHECK_REVIEW_REPOSITORIES": fm.REPO},
+            {"MERGE_CHECK_REVIEW_REPOSITORIES": "other/repo"} | login,
+        ):
+            with (
+                self.subTest(extra),
+                mock.patch.dict(os.environ, good | extra, clear=True),
+                self.assertRaises(ConfigError),
+            ):
                 merge_check.check_config()
 
 
@@ -1853,6 +1891,138 @@ class OwnerPatterns(unittest.TestCase):
         found = tiers.Tiers(paths=["a/"], blocks=[tiers.Block("b.yaml", "# B", "# E")])
         self.assertIsNone(tiers.owners_problem(found, "/a/ @o\n/b.yaml @o\n"))
         self.assertIsNone(tiers.owners_problem(found, "# c\n\n/a/ @o @p\n"))
+
+
+class SecondReview(Base):
+    """Rule 8: a flag of the first review gets a second review, and the owner only sees what it holds."""
+
+    def test_no_flag_asks_no_second_time(self):
+        _, ask = self.run_once()
+        self.assertEqual(len(ask.texts), 1)
+
+    def test_a_cleared_head_passes_and_keeps_both_reasons(self):
+        ask = Ask(answer(egress_or_exposure=True), second=second_answer(confirmed_flags=["egress_or_exposure"]))
+        head, _ = self.run_once(ask)
+        self.assertEqual((head["gate"], head["reason"]), ("success", gate.SECOND_YES))
+        self.assertEqual(len(ask.texts), 2)
+        check = self.gh.check_posts()[-1]
+        self.assertEqual((check["conclusion"], check["external_id"]), ("success", f"flags:01000-n:{KEY}"))
+        self.assertIn("Reason of the model: fine", check["output"]["summary"])
+        self.assertIn("looked again", check["output"]["summary"])
+        self.assertIn(check["html_url"], self.last_gate()["output"]["summary"])
+
+    def test_the_second_review_gets_the_flags_the_reason_and_the_same_block(self):
+        ask = Ask(answer(guardrail=True, reason='a "quote" {questions}'))
+        self.run_once(ask)
+        first, second = ask.texts
+        self.assertIn("set these flags: guardrail.", second)
+        self.assertIn(json.dumps('a "quote" {questions}'), second)
+        self.assertIn(prompt.QUESTIONS, second)
+        self.assertEqual(first[first.index("##### PR ") :][-200:], second[second.index("##### PR ") :][-200:])
+
+    def test_the_owner_sees_what_the_second_review_holds(self):
+        for fields, letter, words in (
+            ({"needs_owner": True}, "o", "the second review agrees"),
+            ({"deletes_data": True}, "d", "data is deleted"),
+            ({"deletes_data": True, "needs_owner": True}, "d", "data is deleted"),
+        ):
+            with self.subTest(fields):
+                self.gh.posted.clear()
+                head, _ = self.run_once(Ask(answer(guardrail=True), second=second_answer(**fields)))
+                self.assertEqual(head["gate"], "action_required")
+                self.assertIn(words, head["reason"])
+                check = self.gh.check_posts()[-1]
+                self.assertEqual(
+                    (check["conclusion"], check["external_id"]), ("neutral", f"flags:00001-{letter}:{KEY}")
+                )
+
+    def test_a_second_review_that_fails_or_is_not_valid_goes_to_the_owner(self):
+        for why, second in {
+            "the call fails": TimeoutError(),
+            "two lines": second_answer() + "\nThanks",
+            "a missing key": second_answer().replace(',"reason":"looked again"', ""),
+            "a text as a boolean": second_answer(needs_owner="false"),
+            "a flag that is none": second_answer(confirmed_flags=["fine"]),
+            "flags as a text": second_answer(confirmed_flags="guardrail"),
+            "another pull request": second_answer(pr=f"{fm.REPO}#{fm.NUMBER + 1}"),
+            "the form of the first answer": answer(),
+        }.items():
+            with self.subTest(why):
+                self.gh.posted.clear()
+                head, _ = self.run_once(Ask(answer(guardrail=True), second=second))
+                self.assertEqual(head["gate"], "action_required")
+                self.assertIn("rule 7", head["reason"])
+                self.assertEqual(self.gh.check_posts()[-1]["external_id"], f"flags:error:{KEY}")
+
+    def test_a_stored_answer_counts_with_no_new_call(self):
+        for second, want in ((second_answer(), "success"), (second_answer(needs_owner=True), "action_required")):
+            with self.subTest(want):
+                self.gh.posted.clear()
+                self.run_once(Ask(answer(guardrail=True), second=second))
+                self.gh.add_comment("Looks fine to me.", user_id=77)
+                head, ask = self.run_once()
+                self.assertEqual((head["gate"], ask.texts), (want, []))
+
+    def test_a_code_that_is_not_whole_is_no_answer(self):
+        for code in ("00001", "00000-n", "00001-x", "0001-n", "error", ""):
+            with self.subTest(code):
+                self.assertIsNone(gate.from_code(code))
+        self.assertEqual(gate.from_code("00000")[1], None)
+        self.assertEqual(gate.from_code("00100-d")[1], gate.DELETES)
+
+
+class SettingKeys(unittest.TestCase):
+    """The proof setting_keys: only settings that are no permission leave the hard tier."""
+
+    BASE = {
+        "talk": {"realtime": {"model": "a"}},
+        "tools": {"deny": ["exec"], "codeMode": {"timeoutMs": 1}},
+        "mcp": {"servers": {"x": {"url": "http://x", "toolFilter": ["a"]}}},
+        "models": {"providers": {"litellm": {"baseUrl": "http://l", "models": [{"id": "m"}]}}},
+        "agents": {"entries": {"one": {"memory": {"on": True}, "tools": ["a"]}}},
+        "plugins": {"allow": ["p"], "entries": {}},
+        "ports": [{"port": 1}],
+    }
+
+    def proof(self, mutate):
+        data = json.loads(json.dumps(self.BASE))
+        mutate(data)
+        return proofs.setting_keys(json.dumps(self.BASE), json.dumps(data, indent=2))
+
+    def test_a_setting_or_a_number_limit_passes(self):
+        for why, mutate in {
+            "nothing": lambda d: None,
+            "a voice": lambda d: d["talk"]["realtime"].update(model="b", voice="c"),
+            "no voice": lambda d: d.pop("talk"),
+            "a new model": lambda d: d["models"]["providers"]["litellm"]["models"].append({"id": "n"}),
+            "the memory of one agent": lambda d: d["agents"]["entries"]["one"]["memory"].update(on=1),
+            "a number limit": lambda d: d["tools"]["codeMode"].update(timeoutMs=2),
+        }.items():
+            with self.subTest(why):
+                self.assertEqual(self.proof(mutate).status, proofs.PASS, self.proof(mutate).reason)
+
+    def test_a_permission_fails(self):
+        for why, mutate in {
+            "a tool": lambda d: d["tools"]["deny"].clear(),
+            "an MCP address": lambda d: d["mcp"]["servers"]["x"].update(url="http://y"),
+            "a tool filter": lambda d: d["mcp"]["servers"]["x"]["toolFilter"].append("b"),
+            "a new MCP server": lambda d: d["mcp"]["servers"].update(y={}),
+            "the address of the models": lambda d: d["models"]["providers"]["litellm"].update(baseUrl="http://z"),
+            "the tools of an agent": lambda d: d["agents"]["entries"]["one"].update(tools=[]),
+            "a new agent": lambda d: d["agents"]["entries"].update(two={"memory": {}}),
+            "a plugin": lambda d: d["plugins"]["allow"].append("q"),
+            "a port": lambda d: d["ports"][0].update(port=2),
+            "a key with a dot": lambda d: d.update({"talk.realtime": 1}),
+            "an included file": lambda d: d["talk"].update({"$include": "other.json"}),
+            "a setting and a tool": lambda d: (d["talk"].clear(), d["tools"]["deny"].clear()),
+        }.items():
+            with self.subTest(why):
+                self.assertEqual(self.proof(mutate).status, proofs.FAIL)
+
+    def test_a_file_that_is_not_there_or_does_not_read_fails(self):
+        for base, head in ((None, "{}"), ("{}", None), ("{}", "{"), ("{}", '{"talk":1,"talk":2}')):
+            with self.subTest((base, head)):
+                self.assertEqual(proofs.setting_keys(base, head).status, proofs.FAIL)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ Input:  {"repos": ["<owner>/<name>", ...]}
 Output: {"status": "done", "lines": ["<repo>#<n> <sha7>: <result>", ...], "heads": [...]}
         one line for each open agent pull request that the run handled.
 
-Each step is code but the one model call. For each open pull request of an
+Each step is code but the model call, and a second one when the first sets a flag. For each open pull request of an
 agent App, the run reads its comments and the check runs of its head. When the
 Merge gate run of the reviewer App on the head was made from the same inputs
 (the fingerprint in its external_id), nothing changed and the run goes on.
@@ -70,14 +70,14 @@ REQUIRED = (
 )
 # The keys of the request body besides input (the contract): the privacy terms, from the run job.
 BODY_KEYS = ("privacy_terms",)
-MAX_DIFF = 60_000
+MAX_DIFF = 200_000
 MAX_FILES = 100
 # A Merge gate run that keeps a model answer whose Merge check run could not be posted: the flags, the
 # key of the prompt and the time of the answer. Each later Merge gate run of the head carries it until
 # a Merge check run is posted, as the check runs API lists only the newest run of each name.
-KEPT = re.compile(r"fp:(?:retry|[0-9a-f]{40}):flags:([01]{5}|error):([0-9a-f]{16}):([0-9]{8}T[0-9]{6}Z)")
+KEPT = re.compile(rf"fp:(?:retry|[0-9a-f]{{40}}):flags:({gate.CODE}|error):([0-9a-f]{{16}}):([0-9]{{8}}T[0-9]{{6}}Z)")
 # The external_id of a Merge check run: the flags (or error, none) and the key of the prompt they were made under.
-ANSWER_ID = re.compile(r"flags:([01]{5}|error|none):([0-9a-f]{16})")
+ANSWER_ID = re.compile(rf"flags:({gate.CODE}|error|none):([0-9a-f]{{16}})")
 # The format of the record of the main inputs in the output.text of each Merge gate run.
 RECORD_FORMAT = "merge-check/main-inputs/v1"
 # The value of build_success_workflow in the tier file: a workflow file directly under .github/workflows/.
@@ -146,8 +146,8 @@ def stamp(when: datetime) -> str:
 
 
 def prompt_sha(name: str) -> str:
-    """The SHA-256 of the prompt of a repository (its name without the owner)."""
-    return hashlib.sha256(prompt.text(name).encode()).hexdigest()
+    """The SHA-256 of the two prompts of a repository (its name without the owner)."""
+    return hashlib.sha256((prompt.text(name) + "\0" + prompt.SECOND).encode()).hexdigest()
 
 
 def prompt_key(name: str) -> str:
@@ -429,14 +429,14 @@ class Run:
     def review(self, pr: dict, conclusion: str, reason: str, check: dict | None) -> dict:
         """The review of the reviewer App on the head (design 0011 v1.3, 4.5), once for each state.
 
-        An approval on a model yes (rule 9), with the reasons of the model. A comment that says why the
+        An approval on a model yes (rule 9, or rule 8 when the second review clears the head), with the reasons of the model. A comment that says why the
         owner must look on a result that sends the head to him. No review on a success of the owner
         command: the owner decided. A head that leaves the model yes loses the approval of the App. A
         failure is logged and the next run tries again; it never changes the gate.
         """
         if not self.reviews_on or not conclusion:
             return {}
-        approve = conclusion == SUCCESS and reason == gate.MODEL_YES
+        approve = conclusion == SUCCESS and reason in (gate.MODEL_YES, gate.SECOND_YES)
         if conclusion == SUCCESS and not approve:
             return {}
         number, sha = pr["number"], pr["head"]["sha"]
@@ -753,6 +753,8 @@ class Run:
         sha = pr["head"]["sha"]
         if ex.proof == "number_keys":
             return proofs.number_keys(f["base"], f["head"])
+        if ex.proof == "setting_keys":
+            return proofs.setting_keys(f["base"], f["head"])
         if ex.proof == "state_move":
             return proofs.state_move(f["base"], f["head"])
 
@@ -795,7 +797,23 @@ class Run:
         except ValueError as e:
             why = f"rule 7: the model answer is not valid: {e}"
             return Gate(ACTION, why), self.check_body(sha, "neutral", why, ERROR)
-        return gate.from_flags(flags, "<check>"), self.flags_check(sha, flags, f"Reason of the model: {reason}")
+        note = f"Reason of the model: {reason}"
+        raised = [name for name in gate.FLAGS if flags[name]]
+        if not raised:
+            return gate.from_flags(flags, None, "<check>"), self.flags_check(sha, flags, None, note)
+        # Rule 8: a second review of the same block. The owner sees the head only when it agrees.
+        try:
+            reply = self.ask(prompt.second(self.gh.repo.split("/", 1)[1], raised, reason) + "\n" + block, NAME)
+        except Exception as e:  # noqa: BLE001  (as for the first call)
+            why = f"rule 7: the model set {', '.join(raised)}, and the call of the second review failed ({type(e).__name__})"
+            return Gate(ACTION, why), self.check_body(sha, "neutral", why, ERROR, text=note)
+        try:
+            second, found, more = gate.parse_second(reply, pr_id)
+        except ValueError as e:
+            why = f"rule 7: the model set {', '.join(raised)}, and the answer of the second review is not valid: {e}"
+            return Gate(ACTION, why), self.check_body(sha, "neutral", why, ERROR, text=note)
+        note += f"\n\nSecond review: it confirms {', '.join(found) or 'no flag'}. Reason: {more}"
+        return gate.from_flags(flags, second, "<check>"), self.flags_check(sha, flags, second, note)
 
     def stored_answer(self, sha: str, last_check: dict | None, base_changed):
         """The result of an answer for this head that is newer than the last change of the base, or
@@ -823,13 +841,14 @@ class Run:
                 return Gate(ACTION, why), None
             last_check["used"] = True
             return Gate(ACTION, why), self.check_body(sha, "neutral", f"{why}. {note}", ERROR, text=note)
-        flags = gate.flags_of(code)
-        if flags is None:
+        found = gate.from_code(code)
+        if found is None:
             return None
+        flags, second = found
         if kept:
             last_check["used"] = True
-            return gate.from_flags(flags, "<check>"), self.flags_check(sha, flags, note, kept=True)
-        return gate.from_flags(flags, last_check.get("html_url") or ""), None
+            return gate.from_flags(flags, second, "<check>"), self.flags_check(sha, flags, second, note, kept=True)
+        return gate.from_flags(flags, second, last_check.get("html_url") or ""), None
 
     def scan_block(self, sha: str, block: str, branch: str, post: bool):
         """Rule 6 on the block of the model: a privacy term, a secret, or a scan that can not run.
@@ -845,13 +864,18 @@ class Run:
             why = f"rule 6: the scan could not run ({e}); no model call"
         return Gate(ACTION, why), (self.check_body(sha, "neutral", why, NO_CALL) if post else None)
 
-    def flags_check(self, sha: str, flags: dict[str, bool], note: str, kept: bool = False) -> dict:
+    def flags_check(self, sha: str, flags: dict[str, bool], second: str | None, note: str, kept: bool = False) -> dict:
         table = "\n".join(f"| {name} | {str(flags[name]).lower()} |" for name in gate.FLAGS)
         summary = f"| Flag | Answer |\n| --- | --- |\n{table}\n\n{note}"
         raised = [name for name in gate.FLAGS if flags[name]]
-        title = (f"Flags: {', '.join(raised)}" if raised else "No flag") + (" (kept answer)" if kept else "")
+        title = f"Flags: {', '.join(raised)}" if raised else "No flag"
         code = gate.flags_code(flags)
-        return self.check_body(sha, "neutral" if raised else "success", summary, code, title, note if kept else "")
+        if raised:
+            code += f"-{second}"
+            title += "; the second review clears the head" if second == gate.CLEARED else "; the second review agrees"
+        title += " (kept answer)" if kept else ""
+        passed = not raised or second == gate.CLEARED
+        return self.check_body(sha, "success" if passed else "neutral", summary, code, title, note if kept else "")
 
     def pulls(self) -> list[dict]:
         return [p for p in self.gh.open_pulls() if ((p.get("user") or {}).get("login") or "").lower() in self.apps]

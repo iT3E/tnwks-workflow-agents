@@ -15,7 +15,7 @@ can not change its own tier.
     rules = ["sops", "link_or_submodule", "path_out_of_folder", "unparsed_yaml"]
     [[exceptions]]                           # a file that leaves the hard tier on a proof
     path = "pattern"
-    proof = "classlist" | "number_keys" | "state_move"
+    proof = "classlist" | "number_keys" | "setting_keys" | "state_move"
     [sealed]                                 # optional: the proof of a sealed change (seals.py)
     targets = "file"                         # the target list, a file of hard.paths
 
@@ -40,7 +40,7 @@ PATH = ".github/merge-tiers.toml"
 # The owner-only paths of a repository whose ruleset asks for a code owner review (design 0011 v1.3, 4.5).
 CODEOWNERS = ".github/CODEOWNERS"
 CONTENT_RULES = ("sops", "link_or_submodule", "path_out_of_folder", "unparsed_yaml")
-PROOFS = ("classlist", "number_keys", "state_move")
+PROOFS = ("classlist", "number_keys", "setting_keys", "state_move")
 LINK_MODES = ("120000", "160000")
 # Encrypted content in the formats of SOPS: a value of YAML or JSON, a line of
 # a dotenv file, a section of an INI file, and the top-level sops key of a
