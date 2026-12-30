@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.14.0 - 2026-12-30
+
+### Changed
+
+* The merge check asks the model a second time when the first review sets a flag. The owner sees the head only when the second review says that he must decide or that data is deleted. The limit of the diff is 200,000 characters, and the new proof setting_keys sends settings of the agent config that are no permission to the model
+
 ## v0.13.1 - 2026-12-28
 
 ### Fixed

@@ -1,3 +1,0 @@
-kind: Changed
-body: The merge check asks the model a second time when the first review sets a flag. The owner sees the head only when the second review says that he must decide or that data is deleted. The limit of the diff is 200,000 characters, and the new proof setting_keys sends settings of the agent config that are no permission to the model
-time: 2026-12-30T05:00:00.000000000Z
