@@ -149,12 +149,19 @@ def command_problem(
     return None
 
 
+def _once(items: list) -> dict:
+    out = dict(items)
+    if len(out) != len(items):
+        raise ValueError("a repeated key")
+    return out
+
+
 def _one_object(text: str, keys: frozenset) -> dict:
     text = (text or "").strip()
     if not text or "\n" in text:
         raise ValueError("the answer is not one line")
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_once)
     except ValueError:
         raise ValueError("the answer is not JSON") from None
     if not isinstance(data, dict):

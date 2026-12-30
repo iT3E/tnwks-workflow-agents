@@ -1,7 +1,7 @@
 """The proofs of the two exceptions of the hard tier (section 4.1.3). Each runs no code of the branch.
 
-setting_keys: the agent config changes only below SETTING_KEYS and in the number
-limits of NUMBER_KEYS.
+setting_keys: the agent config changes only in the single settings of SETTING_KEYS
+and in the number limits of NUMBER_KEYS.
 number_keys: the agent config reads as JSON at the base and the head, has the
 same keys and list lengths, and each leaf that changes is on NUMBER_KEYS and
 is a number at both.
@@ -137,54 +137,70 @@ def number_keys(base: str | None, head: str | None) -> Proof:
 # ---- setting_keys
 
 
+MISSING = object()
+
+
 def _is_setting(path: list[str]) -> bool:
-    """Whether a path is one of SETTING_KEYS (what is below it goes with it)."""
+    """Whether a path is one leaf of SETTING_KEYS."""
     wants = [key.split(".") for key in SETTING_KEYS]
     return any(len(w) == len(path) and all(x in ("*", p) for x, p in zip(w, path)) for w in wants)
 
 
-def _includes(value) -> bool:
-    """Whether a value takes in another file (the key $include of the agent config)."""
-    if isinstance(value, dict):
-        return "$include" in value or any(_includes(v) for v in value.values())
-    return isinstance(value, list) and any(_includes(v) for v in value)
+def _any_key(path: list[str]) -> bool:
+    """Whether the last part of a path stands for a "*" of SETTING_KEYS, such as the name of an agent."""
+    wants = [key.split(".") for key in SETTING_KEYS]
+    n = len(path)
+    return any(len(w) > n and w[n - 1] == "*" and w[: n - 1] == path[:-1] for w in wants)
+
+
+def _plain(value) -> bool:
+    """A value that a setting may have: one text, number, boolean or null, with no substitution."""
+    if value is MISSING:
+        return True
+    if isinstance(value, str):
+        return "${" not in value
+    return value is None or isinstance(value, bool) or _is_number(value)
 
 
 def _settings(a, b, path: list[str], good: set[str], off: set[str]) -> None:
-    """The changed paths: good (a setting or a number limit) and off (each other one)."""
-    if json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True):
+    """The changed leaves: good (a setting or a number limit) and off (each other one)."""
+    if a is not MISSING and b is not MISSING and json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True):
         return
     shown = ".".join(path) or "the top"
-    if _is_setting(path):
-        (off if _includes(a) or _includes(b) else good).add(shown)
-    elif isinstance(a, dict) and isinstance(b, dict):
+    one_side = a is MISSING or b is MISSING
+    if (a or b) and all(x is MISSING or isinstance(x, dict) for x in (a, b)):
+        if one_side and (_any_key(path) or not (b if a is MISSING else a)):
+            # A new or a removed agent, or an empty section that comes or goes.
+            off.add(shown)
+            return
+        a, b = ({} if x is MISSING else x for x in (a, b))
         for k in sorted(set(a) | set(b)):
-            here = [*path, k]
             if not k or any(x in k for x in (".", "*", "[]")):
-                off.add(".".join(here))
-            elif k in a and k in b:
-                _settings(a[k], b[k], here, good, off)
-            elif _is_setting(here) and not _includes(a.get(k, b.get(k))):
-                good.add(".".join(here))
+                off.add(".".join([*path, k]))
             else:
-                off.add(".".join(here))
+                _settings(a.get(k, MISSING), b.get(k, MISSING), [*path, k], good, off)
     elif path and isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
         for x, y in zip(a, b):
             _settings(x, y, [*path[:-1], path[-1] + "[]"], good, off)
-    elif _is_number(a) and _is_number(b) and _on_list(shown):
+    elif _is_setting(path) and _plain(a) and _plain(b):
+        good.add(shown)
+    elif not one_side and _is_number(a) and _is_number(b) and _on_list(shown):
         good.add(shown)
     else:
         off.add(shown)
 
 
 def setting_keys(base: str | None, head: str | None) -> Proof:
-    """The agent config changes only below SETTING_KEYS and in number limits of NUMBER_KEYS."""
+    """The agent config changes only in the leaves of SETTING_KEYS and of NUMBER_KEYS."""
     if base is None or head is None:
         return Proof(FAIL, "the file is not there at the base and the head")
     good: set[str] = set()
     off: set[str] = set()
     try:
-        _settings(_strict_json(base), _strict_json(head), [], good, off)
+        a, b = _strict_json(base), _strict_json(head)
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            raise ValueError("the config is not a JSON object")
+        _settings(a, b, [], good, off)
     except (ValueError, RecursionError, OverflowError) as e:
         return Proof(FAIL, f"setting keys: {type(e).__name__ if isinstance(e, OverflowError) else e}")
     if off:

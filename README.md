@@ -418,8 +418,8 @@ The tier file is `.github/merge-tiers.toml` of the default branch (never of
 the head): `[hard] paths` and `optional_paths`, `[[hard.blocks]]` (a file and two marker lines),
 `[hard.content] rules` (`sops`, `link_or_submodule`, `path_out_of_folder`,
 `unparsed_yaml`) and `[[exceptions]]` with the proof `number_keys`, `setting_keys`, `classlist` or
-`state_move`. `setting_keys` passes a change of the agent config that is only below the paths of
-`SETTING_KEYS` (settings that are no permission) or in the number limits; the model then reviews it. The `classlist` exception needs a third key, `script`: the path
+`state_move`. `setting_keys` passes a change of the agent config that is only in the single
+settings of `SETTING_KEYS` (each is no permission) or in the number limits; the model then reviews it. The `classlist` exception needs a third key, `script`: the path
 of the generator on the default branch, which the proof runs. A pattern, a
 block, an exception or a `script` that matches no file of the default branch
 is an error. A pattern of `optional_paths` may match no file: it is for a

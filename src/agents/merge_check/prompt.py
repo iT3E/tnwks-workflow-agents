@@ -95,16 +95,25 @@ Reply with exactly one JSON object on one line and nothing else:
 sentence"}
 """
 
-# The settings of the agent config (openclaw.json) that are no permission: a change below one of these
-# paths, and of the number limits of NUMBER_KEYS, takes the file out of the hard tier (proof
-# setting_keys), and the model reviews it. "*" is any one key. A path that names a tool, an MCP server,
-# a sandbox, an approval, an address or a sign-in does not go here.
+# The single settings of the agent config (openclaw.json) that are no permission. A change of only these
+# leaves, and of the number limits of NUMBER_KEYS, takes the file out of the hard tier (proof
+# setting_keys), and the model reviews it. "[]" is each item of a list, "*" is any one key. Name single
+# leaves here, never a whole section: a section can hold an address, a credential, a header, a path or a
+# plugin (talk.realtime.providers, memory.search.remote, the baseUrl and headers of one model).
 SETTING_KEYS = (
-    "agents.entries.*.memory",
+    "agents.entries.*.memory.search.extraPaths[].evergreen",
     "database.postgres.recoveryCaptures",
-    "models.providers.litellm.models",
-    "plugins.entries.memory-core.config",
-    "talk",
+    "models.providers.litellm.models[].name",
+    "models.providers.litellm.models[].params.canonicalModelId",
+    "plugins.entries.memory-core.config.dreaming.enabled",
+    "plugins.entries.memory-core.config.dreaming.frequency",
+    "plugins.entries.memory-core.config.dreaming.timezone",
+    "talk.consultThinkingLevel",
+    "talk.interruptOnSpeech",
+    "talk.realtime.model",
+    "talk.realtime.speakerVoice",
+    "talk.silenceTimeoutMs",
+    "talk.speechLocale",
 )
 
 # The leaves of the agent config (openclaw.json) that are number limits. A

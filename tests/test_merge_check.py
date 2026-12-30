@@ -1918,7 +1918,10 @@ class SecondReview(Base):
         self.assertIn("set these flags: guardrail.", second)
         self.assertIn(json.dumps('a "quote" {questions}'), second)
         self.assertIn(prompt.QUESTIONS, second)
-        self.assertEqual(first[first.index("##### PR ") :][-200:], second[second.index("##### PR ") :][-200:])
+        block = first.removeprefix(prompt.text(NAME))
+        self.assertIn("Changed paths:", block)
+        self.assertTrue(second.endswith(block))
+        self.assertEqual(second, prompt.second(NAME, ["guardrail"], 'a "quote" {questions}') + block)
 
     def test_the_owner_sees_what_the_second_review_holds(self):
         for fields, letter, words in (
@@ -1946,6 +1949,7 @@ class SecondReview(Base):
             "flags as a text": second_answer(confirmed_flags="guardrail"),
             "another pull request": second_answer(pr=f"{fm.REPO}#{fm.NUMBER + 1}"),
             "the form of the first answer": answer(),
+            "a repeated key": second_answer(needs_owner=True).replace('"reason"', '"needs_owner":false,"reason"'),
         }.items():
             with self.subTest(why):
                 self.gh.posted.clear()
@@ -1972,15 +1976,17 @@ class SecondReview(Base):
 
 
 class SettingKeys(unittest.TestCase):
-    """The proof setting_keys: only settings that are no permission leave the hard tier."""
+    """The proof setting_keys: only single settings that are no permission leave the hard tier."""
 
     BASE = {
-        "talk": {"realtime": {"model": "a"}},
+        "talk": {
+            "realtime": {"model": "a", "brain": "agent-consult", "providers": {"openai": {"baseUrl": "http://o"}}}
+        },
         "tools": {"deny": ["exec"], "codeMode": {"timeoutMs": 1}},
         "mcp": {"servers": {"x": {"url": "http://x", "toolFilter": ["a"]}}},
-        "models": {"providers": {"litellm": {"baseUrl": "http://l", "models": [{"id": "m"}]}}},
-        "agents": {"entries": {"one": {"memory": {"on": True}, "tools": ["a"]}}},
-        "plugins": {"allow": ["p"], "entries": {}},
+        "models": {"providers": {"litellm": {"baseUrl": "http://l", "models": [{"id": "m", "name": "M"}]}}},
+        "agents": {"entries": {"one": {"memory": {"search": {"extraPaths": [{"path": "a"}]}}, "tools": ["a"]}}},
+        "plugins": {"allow": ["p"], "entries": {"memory-core": {"config": {}}}},
         "ports": [{"port": 1}],
     }
 
@@ -1992,37 +1998,95 @@ class SettingKeys(unittest.TestCase):
     def test_a_setting_or_a_number_limit_passes(self):
         for why, mutate in {
             "nothing": lambda d: None,
-            "a voice": lambda d: d["talk"]["realtime"].update(model="b", voice="c"),
-            "no voice": lambda d: d.pop("talk"),
-            "a new model": lambda d: d["models"]["providers"]["litellm"]["models"].append({"id": "n"}),
-            "the memory of one agent": lambda d: d["agents"]["entries"]["one"]["memory"].update(on=1),
+            "a voice": lambda d: d["talk"]["realtime"].update(model="b", speakerVoice="c"),
+            "a setting that goes": lambda d: d["talk"]["realtime"].pop("model"),
+            "the name of a model": lambda d: self.model(d).update(name="N", params={"canonicalModelId": "n"}),
+            "an evergreen folder": lambda d: self.search(d)["extraPaths"][0].update(evergreen=True),
+            "a schedule": lambda d: self.core(d).update(dreaming={"enabled": True, "frequency": "0 3 * * *"}),
             "a number limit": lambda d: d["tools"]["codeMode"].update(timeoutMs=2),
         }.items():
             with self.subTest(why):
                 self.assertEqual(self.proof(mutate).status, proofs.PASS, self.proof(mutate).reason)
 
+    @staticmethod
+    def model(d):
+        return d["models"]["providers"]["litellm"]["models"][0]
+
+    @staticmethod
+    def search(d):
+        return d["agents"]["entries"]["one"]["memory"]["search"]
+
+    @staticmethod
+    def core(d):
+        return d["plugins"]["entries"]["memory-core"]["config"]
+
     def test_a_permission_fails(self):
+        dsn = "${OPENCLAW_DATABASE_DSN}"
+        evergreen = {"memory": {"search": {"extraPaths": [{"evergreen": True}]}}}
         for why, mutate in {
             "a tool": lambda d: d["tools"]["deny"].clear(),
             "an MCP address": lambda d: d["mcp"]["servers"]["x"].update(url="http://y"),
             "a tool filter": lambda d: d["mcp"]["servers"]["x"]["toolFilter"].append("b"),
             "a new MCP server": lambda d: d["mcp"]["servers"].update(y={}),
             "the address of the models": lambda d: d["models"]["providers"]["litellm"].update(baseUrl="http://z"),
+            "the address of one model": lambda d: self.model(d).update(baseUrl="http://z"),
+            "a header of one model": lambda d: self.model(d).update(headers={"x": dsn}),
+            "a secret in a name": lambda d: self.model(d).update(name=dsn),
+            "a new model": lambda d: d["models"]["providers"]["litellm"]["models"].append({"name": "n"}),
+            "the address of the voice": lambda d: d["talk"]["realtime"]["providers"]["openai"].update(
+                baseUrl="http://z"
+            ),
+            "a key of the voice": lambda d: d["talk"]["realtime"]["providers"]["openai"].update(apiKey={"id": "K"}),
+            "the brain of the voice": lambda d: d["talk"]["realtime"].update(brain="direct-tools"),
+            "the agent of the voice": lambda d: d["talk"].update(agentId="two"),
+            "an object as a setting": lambda d: d["talk"]["realtime"].update(model={"source": "env", "id": "K"}),
+            "an empty object as a setting": lambda d: d["talk"]["realtime"].update(model={}),
+            "an address of the memory": lambda d: self.search(d).update(remote={"baseUrl": "http://z"}),
+            "a folder of the memory": lambda d: self.search(d)["extraPaths"][0].update(path="../two"),
+            "one more folder": lambda d: self.search(d)["extraPaths"].append({"path": "../two"}),
+            "a library of the memory": lambda d: self.search(d).update(store={"vector": {"extensionPath": "x.so"}}),
             "the tools of an agent": lambda d: d["agents"]["entries"]["one"].update(tools=[]),
-            "a new agent": lambda d: d["agents"]["entries"].update(two={"memory": {}}),
+            "a new agent": lambda d: d["agents"]["entries"].update(two=evergreen),
+            "an agent that goes": lambda d: d["agents"]["entries"].pop("one"),
+            "a new empty section": lambda d: d.update(browser={}),
             "a plugin": lambda d: d["plugins"]["allow"].append("q"),
             "a port": lambda d: d["ports"][0].update(port=2),
-            "a key with a dot": lambda d: d.update({"talk.realtime": 1}),
+            "a key with a dot": lambda d: d.update({"talk.realtime.model": 1}),
             "an included file": lambda d: d["talk"].update({"$include": "other.json"}),
-            "a setting and a tool": lambda d: (d["talk"].clear(), d["tools"]["deny"].clear()),
+            "a setting and a tool": lambda d: (d["talk"]["realtime"].update(model="b"), d["tools"]["deny"].clear()),
         }.items():
             with self.subTest(why):
                 self.assertEqual(self.proof(mutate).status, proofs.FAIL)
 
     def test_a_file_that_is_not_there_or_does_not_read_fails(self):
-        for base, head in ((None, "{}"), ("{}", None), ("{}", "{"), ("{}", '{"talk":1,"talk":2}')):
+        for base, head in ((None, "{}"), ("{}", None), ("{}", "{"), ("{}", "[]"), ("{}", '{"talk":1,"talk":2}')):
             with self.subTest((base, head)):
                 self.assertEqual(proofs.setting_keys(base, head).status, proofs.FAIL)
+
+
+class SettingKeysRun(NumberKeys):
+    """The same tests of the number limits with the proof setting_keys in the tier file, and its own."""
+
+    def setUp(self):
+        super().setUp()
+        text = fm.TIERS.replace('proof = "number_keys"', 'proof = "setting_keys"')
+        self.assertNotEqual(text, fm.TIERS)
+        self.gh.main = self.gh.main | {tiers.PATH: text}
+
+    def test_an_integer_too_large_for_a_float_fails_the_proof_and_not_the_run(self):
+        head, ask = self.change(lambda d: d["tools"]["codeMode"].update(timeoutMs=10**400))
+        self.assertEqual((head["gate"], ask.texts), ("action_required", []))
+        self.assertNotIn("error", head)
+
+    def test_a_setting_goes_to_the_model(self):
+        head, ask = self.change(lambda d: d.update(talk={"realtime": {"model": "b"}}))
+        self.assertEqual((head["gate"], len(ask.texts)), ("success", 1))
+        self.assertIn("setting keys: only talk.realtime.model changed", head["reason"])
+
+    def test_an_address_below_a_setting_stays_in_the_hard_tier(self):
+        head, ask = self.change(lambda d: d.update(talk={"realtime": {"providers": {"o": {"baseUrl": "http://z"}}}}))
+        self.assertEqual((head["gate"], ask.texts), ("action_required", []))
+        self.assertIn("rule 4", head["reason"])
 
 
 if __name__ == "__main__":
