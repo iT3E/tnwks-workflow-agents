@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.15.0 - 2026-12-30
+
+### Changed
+
+* Dependency updates: pydantic, httpx2, opentelemetry, and a pinned Dockerfile syntax image
+
 ## v0.14.1 - 2026-12-30
 
 ### Fixed
