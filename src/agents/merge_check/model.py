@@ -1,4 +1,4 @@
-"""The one model call of a head: the prompt and the block of the pull request, no tool, no retry.
+"""One model call of a head (a second one follows only a flag): the prompt and the block of the pull request, no tool, no retry.
 
 The call goes to the Anthropic Messages API of the model gateway, by the
 LiteLLM name of the workflow agents (MODEL_ID, default agents-workflows). The
