@@ -46,12 +46,30 @@ if [ -n "${found}" ]; then
 fi
 echo "::endgroup::"
 
-echo "::group::Tests"
-docker run --rm --init --read-only --tmpfs /tmp:rw,exec,size=256m \
-  -v "${PWD}/tests:/tests:ro" -v "${PWD}/examples:/examples:ro" -w /tests \
-  -e PYTHONDONTWRITEBYTECODE=1 \
-  --entrypoint python3 "${image}" -m unittest discover -s /tests -t /tests -v
-echo "::endgroup::"
+# One container for each test file, four at a time: each fake listens on
+# 127.0.0.1 of its own container, so no two files share a port or a folder.
+# The output of a file comes in one piece, when the file is done.
+test_file() {
+  local file="$1" log status=0
+  log="$(mktemp)"
+  docker run --rm --init --read-only --tmpfs /tmp:rw,exec,size=256m \
+    -v "${PWD}/tests:/tests:ro" -v "${PWD}/examples:/examples:ro" -w /tests \
+    -e PYTHONDONTWRITEBYTECODE=1 \
+    --entrypoint python3 "${image}" -m unittest discover -s /tests -t /tests -p "${file}" -v \
+    >"${log}" 2>&1 || status=$?
+  echo "::group::Tests: ${file} (exit ${status})"
+  cat "${log}"
+  echo "::endgroup::"
+  rm -f "${log}"
+  if ((status != 0)); then echo "::error::tests/${file} failed"; fi
+  return "${status}"
+}
+export -f test_file
+export image
+# xargs exits 123 when a file fails, after it ran every file. The slowest
+# file goes first.
+{ echo test_merge_check.py; (cd tests && ls test_*.py) | grep -vx test_merge_check.py; } \
+  | xargs -P 4 -I '{}' bash -c 'test_file "$1"' _ '{}'
 
 if [[ "${CI:-}" != "true" && "${IMAGE_TEST_KIND:-}" != "1" ]]; then
   echo "== the whole run on a kind cluster runs in CI only: skipped"
