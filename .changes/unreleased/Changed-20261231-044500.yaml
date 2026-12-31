@@ -1,3 +1,0 @@
-kind: Changed
-body: 'Merge check: a temporary job on a scratch copy that can not reach live data no longer goes to the owner; a change that makes an app rewrite its live data does'
-time: 2026-12-31T04:45:00.000000000Z

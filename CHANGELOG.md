@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.16.0 - 2026-12-31
+
+### Changed
+
+* Merge check: a temporary job on a scratch copy that can not reach live data no longer goes to the owner; a change that makes an app rewrite its live data does
+
 ## v0.15.0 - 2026-12-30
 
 ### Changed
