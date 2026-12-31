@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.17.0 - 2026-12-31
+
+### Added
+
+* Each run writes one short line with the model calls and the tokens that it used, so the dashboard can show the use of each agent and each run
+
 ## v0.16.0 - 2026-12-31
 
 ### Changed
