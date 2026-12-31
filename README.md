@@ -528,8 +528,13 @@ same file with the flags and the reason of the first review, then the same
 block. The code reads `deletes_data` and `needs_owner` of that answer: one of
 them true sends the head to the owner, both false let it pass. A second call
 that fails, or an answer that is not valid, sends the head to the owner (rule 7).
-The prompt has one decided case: a move of the release of the agent image is
-alone no reason to ask the owner.
+The prompt has two decided cases that are alone no reason to ask the owner. One
+is a move of the release of the agent image. The other is a temporary job on a
+scratch copy of a database or a volume, and its removal, when the config in the
+diff shows that the job can reach only DNS and the copy, has no access to the
+Kubernetes API or the host, and writes to nothing live. A diff that also makes
+an app rewrite or delete its live data, with no way back by a revert, goes to
+the owner.
 
 Each handled head gets a `Merge gate` run (`success`, `failure` or
 `action_required`, the reason in its title and summary, and what made a

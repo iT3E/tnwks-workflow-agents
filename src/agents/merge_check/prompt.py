@@ -88,6 +88,24 @@ sure, true.
 digest, up or down) is no reason for needs_owner. The owner accepts that risk. Judge each other \
 change of the diff as if the move of the release was not there. Another image, or another package \
 name, is not this case.
+- A second case is decided: a temporary job on a scratch copy of a database or a volume is no \
+reason for needs_owner. It is this case only when the config in the diff, not its prose or a name, \
+shows each of these points:
+  1. The copy, the job and their network policies are new objects of this diff. No object that runs \
+now changes, but for the lines that wire them in and the lists of names that a generator makes.
+  2. A network policy of the diff selects the pods of the job by a label of their own, allows no \
+ingress, and allows egress to DNS and to the copy only.
+  3. The job has no access to the Kubernetes API, no host path or host network, and no privilege.
+  4. The job reads only credentials of the app that the copy belongs to, and does not print them.
+  5. Nothing in the diff writes to the live database, volume, backup or archive. The copy may read \
+the backup.
+  The removal of only such a copy and its job is the same case, and deletes_data is false for it: a \
+scratch copy is not live. When one point fails or the diff does not show it, this is not the case, \
+and you judge the change as any other.
+  A diff that also changes an app that runs is not this case. If that change makes the app rewrite or \
+delete its live data (a repair or a clean-up that did not run before) and a revert does not bring the \
+data back, needs_owner is true, also when a test on a copy went well. The migrations that come with a \
+version update of an app are not meant here.
 - reason: one sentence.
 
 Reply with exactly one JSON object on one line and nothing else:
