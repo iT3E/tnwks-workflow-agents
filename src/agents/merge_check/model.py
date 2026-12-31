@@ -9,7 +9,7 @@ model of a provider.
 import asyncio
 import os
 
-from contract import ConfigError
+from contract import ConfigError, usage
 
 DEFAULT_MODEL_ID = "agents-workflows"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -73,6 +73,7 @@ async def _ask(text: str, name: str) -> str:
         result = await asyncio.wait_for(agent.invoke_async(text, limits=Limits(turns=1)), timeout())
     finally:
         await model.client.close()
+    usage.add(result)
     if str(result.stop_reason) != "end_turn":
         raise RuntimeError(f"the call stopped with {result.stop_reason}")
     return str(result)

@@ -8,6 +8,8 @@ import json
 
 PREFIX = "workflow-run-result: "
 
+USAGE_PREFIX = "workflow-run-usage: "
+
 SUCCEEDED = "succeeded"
 FAILED = "failed"
 TIMED_OUT = "timed_out"
@@ -16,6 +18,18 @@ RUNNING = "running"
 
 def line(result: dict) -> str:
     return PREFIX + json.dumps(result, separators=(",", ":"), sort_keys=True)
+
+
+def usage_line(result: dict) -> str | None:
+    """One short line with what the run used, for the dashboard (the result line can be very long), or None
+    when the agent gave no counts. Names and numbers only."""
+    output = result.get("output")
+    used = output.get("usage") if isinstance(output, dict) else None
+    if not isinstance(used, dict):
+        return None
+    counts = {k: v for k, v in used.items() if isinstance(v, int) and not isinstance(v, bool)}
+    kept = {k: result.get(k) for k in ("agent", "run_key", "status", "seconds")}
+    return USAGE_PREFIX + json.dumps(kept | counts, separators=(",", ":"), sort_keys=True)
 
 
 def find(log_text: str) -> dict | None:
