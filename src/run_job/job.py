@@ -254,5 +254,8 @@ def main() -> int:
     signal.signal(signal.SIGINT, _stop)
     code, out = run(cfg, OpenShell(cfg.binary, cfg.gateway), now)
     log.info("run %s of %s: %s in %.0f s", out["sandbox"], cfg.agent, out["status"], out["seconds"])
+    used = result.usage_line(out)
+    if used:
+        log.info("%s", used)
     print(result.line(out), flush=True)
     return code

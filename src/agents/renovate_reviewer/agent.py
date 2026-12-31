@@ -28,7 +28,7 @@ import asyncio
 import os
 import re
 
-from contract import ConfigError, InputError
+from contract import ConfigError, InputError, usage
 
 from . import prompt
 from .github import REPO_PATTERN, SHA_PATTERN, PullRequest, is_trusted
@@ -169,6 +169,7 @@ async def review(pr: PullRequest, repo: str, number: int, sha: str) -> str:
         # The connections of the model client end with the run, not later
         # with the event loop.
         await model.client.close()
+    usage.add(result)
     if str(result.stop_reason).startswith("limit_"):
         raise RuntimeError(f"the review stopped at a limit: {result.stop_reason}")
     text = str(result).strip()
@@ -179,6 +180,7 @@ async def review(pr: PullRequest, repo: str, number: int, sha: str) -> str:
 
 async def invoke(payload: dict) -> dict:
     check_config()
+    used = usage.start()
     repo, number, sha = parse_input(payload)
     pr = PullRequest(
         os.environ.get("GITHUB_API_URL", "https://api.github.com"), os.environ["GITHUB_TOKEN"], repo, number
@@ -201,6 +203,6 @@ async def invoke(payload: dict) -> dict:
         text = await review(pr, repo, number, sha)
         verdict = verdict_of(text)
         posted = await asyncio.to_thread(pr.post_comment, comment_body(sha, verdict, text))
-        return out | {"status": "reviewed", "verdict": verdict, "comment_url": posted.get("html_url")}
+        return out | {"status": "reviewed", "verdict": verdict, "comment_url": posted.get("html_url"), "usage": used}
     finally:
         pr.close()

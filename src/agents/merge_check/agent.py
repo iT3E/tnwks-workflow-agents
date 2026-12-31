@@ -50,7 +50,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from contract import ConfigError, InputError
+from contract import ConfigError, InputError, usage
 
 from . import gate, model, proofs, prompt, scan, seals, tiers
 from .gate import ACTION, SUCCESS, Gate
@@ -927,6 +927,7 @@ def run_repo(repo: str, terms: list[str], ask=None) -> list[dict]:
 
 async def invoke(payload: dict, privacy_terms: str | None = None) -> dict:
     check_config()
+    used = usage.start()
     # A request that is not valid is an input error (400) before the terms of the request are read.
     repos = parse_input(payload)
     terms = terms_of(privacy_terms)
@@ -943,4 +944,4 @@ async def invoke(payload: dict, privacy_terms: str | None = None) -> dict:
         errors.append(f"{len(failed)} head(s) had an error: " + ", ".join(failed))
     if errors:
         raise RuntimeError("the merge check could not finish: " + "; ".join(errors))
-    return {"status": "done", "lines": [line(h) for h in heads], "heads": heads}
+    return {"status": "done", "lines": [line(h) for h in heads], "heads": heads, "usage": used}

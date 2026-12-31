@@ -1,0 +1,3 @@
+kind: Added
+body: Each run writes one short line with the model calls and the tokens that it used, so the dashboard can show the use of each agent and each run
+time: 2026-12-31T09:42:00.000000Z
